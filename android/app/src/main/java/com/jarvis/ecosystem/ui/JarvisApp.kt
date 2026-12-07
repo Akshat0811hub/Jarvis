@@ -1281,6 +1281,43 @@ fun JarvisApp(
                                     }
                                 }
                                 Spacer(Modifier.height(10.dp))
+                                pendingDeviceChoice?.let { pending ->
+                                    Surface(
+                                        color = CanvasBlack,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.2.dp, AccentTeal),
+                                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                                    ) {
+                                        Column(Modifier.padding(12.dp)) {
+                                            Text(
+                                                "Where should I run '${pending.originalText}'?",
+                                                color = TextPrimary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.sp
+                                            )
+                                            Spacer(Modifier.height(8.dp))
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Button(
+                                                    onClick = {
+                                                        pendingDeviceChoice = null
+                                                        executeResolvedIntent(pending.copy(target = TargetDevice.Windows, needsDeviceClarification = false))
+                                                    },
+                                                    modifier = Modifier.weight(1f)
+                                                ) { Text("On Laptop") }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        pendingDeviceChoice = null
+                                                        executeResolvedIntent(pending.copy(target = TargetDevice.Android, needsDeviceClarification = false))
+                                                    },
+                                                    modifier = Modifier.weight(1f)
+                                                ) { Text("On Phone") }
+                                                TextButton(onClick = { pendingDeviceChoice = null }) {
+                                                    Text("Cancel", color = TextSecondary, fontSize = 12.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 OutlinedTextField(
                                     value = commandInput,
                                     onValueChange = { commandInput = it },

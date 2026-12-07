@@ -1,9 +1,14 @@
 package com.jarvis.ecosystem.service
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -11,13 +16,17 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
+import kotlin.concurrent.thread
+import kotlin.math.sqrt
 
 /**
- * Explicit opt-in hands-free continuous voice listener using Android's official SpeechRecognizer.
- * Listens for the configured wake phrase (default: "hey oneplus", also accepts "hey jarvis"),
- * supports both one-shot ("Hey OnePlus, open YouTube") and two-step ("Hey OnePlus" -> command),
- * and allows direct follow-up answers when JARVIS asks "Laptop or Phone?".
- * Always displays a visible listening state in the UI and stops immediately when toggled OFF.
+ * Silent, zero-lag, explicit opt-in Hands-Free Voice Listener.
+ *
+ * Stage 1 (Silent VAD): Uses a lightweight local AudioRecord energy monitor so there are
+ * ZERO annoying "tun-tun" SpeechRecognizer restart beeps and ZERO UI lag while idle.
+ * Stage 2 (Speech Capture): Only invokes Android SpeechRecognizer when actual voice audio
+ * is detected (or immediately when awaiting a command/follow-up), briefly muting system
+ * notification chimes around startListening() so it stays quiet and responsive.
  */
 class HandsFreeVoiceListener(
     private val context: Context,
@@ -29,16 +38,30 @@ class HandsFreeVoiceListener(
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
+
+    @Volatile
     private var isRunning = false
+
+    @Volatile
     private var isPausedForTts = false
+
+    @Volatile
+    private var isRecognizerBusy = false
+
+    @Volatile
     private var awaitingCommandAfterWake = false
+
+    @Volatile
+    private var vadThread: Thread? = null
 
     private val recognizerIntent: Intent
         get() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
         }
 
     fun start() {
@@ -52,13 +75,17 @@ class HandsFreeVoiceListener(
             return
         }
         isRunning = true
-        mainHandler.post { initAndListen() }
+        onStatusChanged("HANDS-FREE READY (Silent) • Say '${getWakePhrase().uppercase()}'")
+        startSilentVadLoop()
     }
 
     fun stop() {
         isRunning = false
         awaitingCommandAfterWake = false
+        isRecognizerBusy = false
         mainHandler.removeCallbacksAndMessages(null)
+        runCatching { vadThread?.interrupt() }
+        vadThread = null
         mainHandler.post {
             runCatching {
                 recognizer?.stopListening()
@@ -70,81 +97,192 @@ class HandsFreeVoiceListener(
         }
     }
 
-    fun pauseTemporarilyForTts(durationMs: Long = 2200L) {
+    fun pauseTemporarilyForTts(durationMs: Long = 2400L) {
         if (!isRunning) return
         isPausedForTts = true
         mainHandler.post {
             runCatching { recognizer?.cancel() }
+            isRecognizerBusy = false
         }
         mainHandler.postDelayed({
             isPausedForTts = false
-            if (isRunning) scheduleRestart(250L)
+            if (isRunning && (awaitingCommandAfterWake || isAwaitingFollowUp())) {
+                triggerSpeechCapture()
+            }
         }, durationMs)
     }
 
-    private fun initAndListen() {
-        if (!isRunning || isPausedForTts) return
-        runCatching {
-            recognizer?.destroy()
-            val sr = SpeechRecognizer.createSpeechRecognizer(context)
-            sr.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {
-                    val wake = getWakePhrase().uppercase()
-                    onStatusChanged(
-                        when {
-                            isAwaitingFollowUp() -> "LISTENING: Say 'Laptop' or 'Phone'..."
-                            awaitingCommandAfterWake -> "LISTENING FOR YOUR COMMAND..."
-                            else -> "HANDS-FREE ACTIVE • Say '$wake'"
-                        }
+    /**
+     * Stage 1: Silent local Voice Activity Detection (VAD).
+     * Never plays any beep while waiting for you to speak!
+     */
+    @SuppressLint("MissingPermission")
+    private fun startSilentVadLoop() {
+        vadThread = thread(start = true, isDaemon = true, name = "JarvisSilentVad") {
+            val sampleRate = 16000
+            val frameSize = 1600 // 100ms
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(frameSize * 2)
+
+            while (isRunning) {
+                if (isPausedForTts || isRecognizerBusy) {
+                    try { Thread.sleep(150) } catch (_: InterruptedException) { break }
+                    continue
+                }
+
+                // If we already detected wake word or asked "Laptop or Phone?", go straight to STT
+                if (awaitingCommandAfterWake || isAwaitingFollowUp()) {
+                    mainHandler.post { triggerSpeechCapture() }
+                    try { Thread.sleep(250) } catch (_: InterruptedException) { break }
+                    continue
+                }
+
+                var recorder: AudioRecord? = null
+                try {
+                    recorder = AudioRecord(
+                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        minBuf
                     )
-                }
-
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-                override fun onPartialResults(partialResults: Bundle?) {}
-
-                override fun onError(error: Int) {
-                    if (!isRunning || isPausedForTts) return
-                    val delay = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 900L else 450L
-                    scheduleRestart(delay)
-                }
-
-                override fun onResults(results: Bundle?) {
-                    val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-                    val spoken = matches.firstOrNull()?.trim().orEmpty()
-                    if (spoken.isNotBlank()) {
-                        handleSpokenText(spoken)
+                    if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                        recorder.release()
+                        Thread.sleep(500)
+                        continue
                     }
-                    if (isRunning && !isPausedForTts) {
-                        scheduleRestart(350L)
+
+                    val buffer = ShortArray(frameSize)
+                    recorder.startRecording()
+                    var loudFrames = 0
+
+                    while (isRunning && !isPausedForTts && !isRecognizerBusy && !awaitingCommandAfterWake && !isAwaitingFollowUp()) {
+                        val read = recorder.read(buffer, 0, buffer.size)
+                        if (read <= 0) break
+                        var sumSq = 0.0
+                        for (i in 0 until read) {
+                            val s = buffer[i].toDouble()
+                            sumSq += s * s
+                        }
+                        val rms = sqrt(sumSq / read)
+                        // Speech threshold (~900 RMS avoids background fan noise while catching normal speech)
+                        if (rms > 900.0) {
+                            loudFrames++
+                            if (loudFrames >= 2) {
+                                // Voice detected! Release AudioRecord immediately so SpeechRecognizer gets the mic
+                                break
+                            }
+                        } else {
+                            loudFrames = 0
+                        }
                     }
+
+                    runCatching { recorder.stop() }
+                    runCatching { recorder.release() }
+                    recorder = null
+
+                    if (isRunning && !isPausedForTts && !isRecognizerBusy && loudFrames >= 2) {
+                        mainHandler.post { triggerSpeechCapture() }
+                        // Wait briefly so main thread sets isRecognizerBusy
+                        Thread.sleep(300)
+                    }
+                } catch (_: InterruptedException) {
+                    runCatching { recorder?.release() }
+                    break
+                } catch (_: Exception) {
+                    runCatching { recorder?.release() }
+                    try { Thread.sleep(500) } catch (_: InterruptedException) { break }
                 }
-            })
-            recognizer = sr
-            sr.startListening(recognizerIntent)
-        }.onFailure { err ->
-            onStatusChanged("Hands-Free error: ${err.message}")
-            scheduleRestart(1500L)
+            }
         }
     }
 
-    private fun handleSpokenText(spoken: String) {
-        val lower = spoken.lowercase().trim()
+    /**
+     * Stage 2: Runs Android SpeechRecognizer once, muting notification chimes briefly
+     * so there is no annoying "tun-tun" sound.
+     */
+    private fun triggerSpeechCapture() {
+        if (!isRunning || isPausedForTts || isRecognizerBusy) return
+        isRecognizerBusy = true
+
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val mutedNotif = runCatching {
+            audioManager?.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
+            true
+        }.getOrDefault(false)
+
+        mainHandler.postDelayed({
+            if (mutedNotif) {
+                runCatching {
+                    audioManager?.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0)
+                }
+            }
+        }, 350L)
+
+        runCatching {
+            if (recognizer == null) {
+                recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+                recognizer?.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        onStatusChanged(
+                            when {
+                                isAwaitingFollowUp() -> "LISTENING: Say 'Laptop' or 'Phone'..."
+                                awaitingCommandAfterWake -> "LISTENING FOR YOUR COMMAND..."
+                                else -> "HEARING SPEECH..."
+                            }
+                        )
+                    }
+
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                    override fun onPartialResults(partialResults: Bundle?) {}
+
+                    override fun onError(error: Int) {
+                        isRecognizerBusy = false
+                        if (!isRunning) return
+                        onStatusChanged("HANDS-FREE READY (Silent) • Say '${getWakePhrase().uppercase()}'")
+                    }
+
+                    override fun onResults(results: Bundle?) {
+                        isRecognizerBusy = false
+                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                        if (matches.isNotEmpty()) {
+                            handleSpokenAlternatives(matches)
+                        }
+                        if (isRunning && !awaitingCommandAfterWake && !isAwaitingFollowUp()) {
+                            onStatusChanged("HANDS-FREE READY (Silent) • Say '${getWakePhrase().uppercase()}'")
+                        }
+                    }
+                })
+            }
+            recognizer?.startListening(recognizerIntent)
+        }.onFailure { err ->
+            isRecognizerBusy = false
+            onStatusChanged("Hands-Free error: ${err.message}")
+        }
+    }
+
+    private fun handleSpokenAlternatives(matches: List<String>) {
+        val primary = matches.firstOrNull()?.trim().orEmpty()
+        if (primary.isBlank()) return
 
         // Direct follow-up when JARVIS asked "Laptop or Phone?"
         if (isAwaitingFollowUp()) {
             awaitingCommandAfterWake = false
-            onCommandRecognized(spoken)
+            onCommandRecognized(primary)
             return
         }
 
         // Two-step mode: user already said "Hey OnePlus" and is now saying the command
         if (awaitingCommandAfterWake) {
             awaitingCommandAfterWake = false
-            onCommandRecognized(spoken)
+            onCommandRecognized(primary)
             return
         }
 
@@ -153,30 +291,31 @@ class HandsFreeVoiceListener(
             "hey oneplus",
             "hey one plus",
             "ok oneplus",
-            "hey jarvis"
+            "ok one plus",
+            "a one plus",
+            "hey 1+",
+            "oneplus",
+            "one plus",
+            "1+",
+            "hey jarvis",
+            "jarvis"
         ).distinct().filter { it.isNotBlank() }
 
-        val matchedWake = wakeVariants.firstOrNull { lower.contains(it) }
-        if (matchedWake != null) {
-            val idx = lower.indexOf(matchedWake) + matchedWake.length
-            val remainder = spoken.substring(minOf(idx, spoken.length)).trim(' ', ',', ':', '.')
-            if (remainder.isNotBlank()) {
-                // One-shot: "Hey OnePlus, open YouTube"
-                onCommandRecognized(remainder)
-            } else {
-                // Two-step: "Hey OnePlus" -> prompt and capture next phrase
-                awaitingCommandAfterWake = true
-                onWakeDetectedAwaitCommand()
+        // Check ALL top recognition alternatives so STT variations ("one plus", "1+", "oneplus") always match!
+        for (candidate in matches) {
+            val lower = candidate.lowercase().trim()
+            val matchedWake = wakeVariants.firstOrNull { lower.contains(it) }
+            if (matchedWake != null) {
+                val idx = lower.indexOf(matchedWake) + matchedWake.length
+                val remainder = candidate.substring(minOf(idx, candidate.length)).trim(' ', ',', ':', '.')
+                if (remainder.isNotBlank()) {
+                    onCommandRecognized(remainder)
+                } else {
+                    awaitingCommandAfterWake = true
+                    onWakeDetectedAwaitCommand()
+                }
+                return
             }
         }
-    }
-
-    private fun scheduleRestart(delayMs: Long) {
-        mainHandler.removeCallbacksAndMessages(null)
-        mainHandler.postDelayed({
-            if (isRunning && !isPausedForTts) {
-                initAndListen()
-            }
-        }, delayMs)
     }
 }

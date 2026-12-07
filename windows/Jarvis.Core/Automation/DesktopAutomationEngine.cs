@@ -63,6 +63,9 @@ public sealed class DesktopAutomationEngine
     [DllImport("user32.dll")]
     private static extern bool AllowSetForegroundWindow(int dwProcessId);
 
+    [DllImport("user32.dll")]
+    private static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+
     private static void FocusLaunchedWindowAsync(params string[] processNames)
     {
         _ = Task.Run(async () =>
@@ -70,7 +73,7 @@ public sealed class DesktopAutomationEngine
             try
             {
                 AllowSetForegroundWindow(-1); // ASFW_ANY
-                for (int attempt = 0; attempt < 6; attempt++)
+                for (int attempt = 0; attempt < 8; attempt++)
                 {
                     await Task.Delay(350);
                     foreach (string name in processNames)
@@ -79,8 +82,10 @@ public sealed class DesktopAutomationEngine
                             .FirstOrDefault(p => p.MainWindowHandle != IntPtr.Zero);
                         if (proc is not null)
                         {
-                            ShowWindow(proc.MainWindowHandle, 9); // SW_RESTORE
-                            SetForegroundWindow(proc.MainWindowHandle);
+                            IntPtr hWnd = proc.MainWindowHandle;
+                            ShowWindow(hWnd, 9); // SW_RESTORE
+                            SwitchToThisWindow(hWnd, true);
+                            SetForegroundWindow(hWnd);
                             return;
                         }
                     }
