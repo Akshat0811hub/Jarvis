@@ -77,6 +77,7 @@ fun JarvisApp(
     val context = LocalContext.current
 
     val initialPaired = remember { vault.loadPairedLaptop() }
+    var pairedLaptops by remember { mutableStateOf(vault.loadPairedLaptops()) }
     var pairedLaptop by remember { mutableStateOf(initialPaired) }
     var activeTab by remember { mutableStateOf(MainTab.Home) }
     var activeSubScreen by remember { mutableStateOf<JarvisScreen?>(if (initialPaired == null) JarvisScreen.DevicePairing else null) }
@@ -568,6 +569,7 @@ fun JarvisApp(
                                                 scope.launch {
                                                     meshClient.pairWithLaptop(targetHost, offer.port, offer.oneTimeCode, offer.vpnEndpoint, expectedQrOffer = offer)
                                                         .onSuccess { paired ->
+                                                            pairedLaptops = vault.loadPairedLaptops()
                                                             pairedLaptop = paired
                                                             isPairingBusy = false
                                                             val st = meshClient.connectAndAuthenticate()
@@ -637,6 +639,7 @@ fun JarvisApp(
                                     scope.launch {
                                         meshClient.pairWithLaptop(pairLanIp.trim(), 8443, pairCode.trim(), pairVpnIp.trim().ifBlank { null })
                                             .onSuccess { paired ->
+                                                pairedLaptops = vault.loadPairedLaptops()
                                                 pairedLaptop = paired
                                                 isPairingBusy = false
                                                 val st = meshClient.connectAndAuthenticate()
@@ -885,14 +888,15 @@ fun JarvisApp(
                             Spacer(Modifier.height(10.dp))
                             OutlinedButton(
                                 onClick = {
-                                    vault.revokePairedLaptop()
+                                    vault.revokePairedLaptop(pairedLaptop?.deviceId)
                                     meshClient.disconnect()
-                                    pairedLaptop = null
+                                    pairedLaptops = vault.loadPairedLaptops()
+                                    pairedLaptop = vault.loadPairedLaptop()
                                     connectionState = ConnectionState.Offline
-                                    activeSubScreen = JarvisScreen.DevicePairing
+                                    if (pairedLaptop == null) activeSubScreen = JarvisScreen.DevicePairing
                                 },
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("Revoke Paired Laptop Identity", color = DangerRed) }
+                            ) { Text("Revoke Active Laptop Identity", color = DangerRed) }
                         }
                     }
 
@@ -983,17 +987,33 @@ fun JarvisApp(
                 // 5 PRIMARY BOTTOM TABS: Home, Control, Files, Find My, More
                 when (activeTab) {
                     MainTab.Home -> {
-                        // SIGNATURE CENTERPIECE: PHONE <-> LAPTOP DEVICE BRIDGE
+                        // SIGNATURE CENTERPIECE: PHONE <-> MULTI-LAPTOP DEVICE BRIDGE
                         item {
                             DeviceBridgeCard(
                                 phoneName = vault.localIdentity.deviceName,
                                 phoneBattery = locationEngine.getBatteryInfo().first,
                                 laptop = pairedLaptop,
+                                allLaptops = pairedLaptops,
                                 connectionState = connectionState,
                                 lockdownActive = lockdownActive,
                                 lastConnectedUtc = lastConnectedUtc,
                                 animatePulse = animationsEnabled,
-                                onPairClick = { activeSubScreen = JarvisScreen.DevicePairing }
+                                onSelectLaptop = { targetLaptop ->
+                                    if (targetLaptop.deviceId != pairedLaptop?.deviceId) {
+                                        pairedLaptop = targetLaptop
+                                        pairLanIp = targetLaptop.lanEndpoint ?: ""
+                                        pairVpnIp = targetLaptop.vpnEndpoint ?: ""
+                                        scope.launch {
+                                            connectionState = meshClient.switchActiveLaptop(targetLaptop.deviceId)
+                                        }
+                                    }
+                                },
+                                onPairClick = {
+                                    pairLanIp = ""
+                                    pairVpnIp = ""
+                                    pairCode = ""
+                                    activeSubScreen = JarvisScreen.DevicePairing
+                                }
                             )
                         }
 
@@ -1074,12 +1094,37 @@ fun JarvisApp(
                                 }
                                 Spacer(Modifier.height(8.dp))
                                 transcript.takeLast(6).forEach { line ->
-                                    Text(
-                                        line,
-                                        color = if (line.startsWith("YOU:")) AccentTeal else if (line.startsWith("SECURITY:")) DangerRed else TextPrimary,
-                                        fontSize = 13.sp,
-                                        modifier = Modifier.padding(vertical = 3.dp)
-                                    )
+                                    val isUser = line.startsWith("YOU:")
+                                    val isSec = line.startsWith("SECURITY:")
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
+                                    ) {
+                                        Surface(
+                                            color = when {
+                                                isUser -> AccentTeal.copy(alpha = 0.14f)
+                                                isSec -> DangerRed.copy(alpha = 0.14f)
+                                                else -> CanvasBlack
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(
+                                                0.8.dp,
+                                                when {
+                                                    isUser -> AccentTeal.copy(alpha = 0.45f)
+                                                    isSec -> DangerRed.copy(alpha = 0.5f)
+                                                    else -> ConsoleBorder
+                                                }
+                                            ),
+                                            modifier = Modifier.widthIn(max = 310.dp)
+                                        ) {
+                                            Text(
+                                                text = line.removePrefix("YOU: ").removePrefix("JARVIS: "),
+                                                color = if (isUser) AccentTeal else if (isSec) DangerRed else TextPrimary,
+                                                fontSize = 13.sp,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                            )
+                                        }
+                                    }
                                 }
                                 Spacer(Modifier.height(10.dp))
                                 OutlinedTextField(
@@ -1524,10 +1569,12 @@ private fun DeviceBridgeCard(
     phoneName: String,
     phoneBattery: Int?,
     laptop: PairedLaptop?,
+    allLaptops: List<PairedLaptop>,
     connectionState: ConnectionState,
     lockdownActive: Boolean,
     lastConnectedUtc: String?,
     animatePulse: Boolean,
+    onSelectLaptop: (PairedLaptop) -> Unit,
     onPairClick: () -> Unit
 ) {
     val active = !lockdownActive && (connectionState == ConnectionState.ConnectedLocally || connectionState == ConnectionState.ConnectedRemotely)
@@ -1557,69 +1604,128 @@ private fun DeviceBridgeCard(
         remember { mutableStateOf(0.5f) }
     }
 
-    ConsoleCard("Device Bridge") {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+    Surface(
+        color = CharcoalSurface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, if (active) AccentTeal.copy(alpha = 0.45f) else ConsoleBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(
+                            linkColor.copy(alpha = 0.08f),
+                            CharcoalSurface
+                        )
+                    )
+                )
+                .padding(16.dp)
         ) {
-            // Phone Tile
-            Surface(
-                color = CanvasBlack,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, ConsoleBorder),
-                modifier = Modifier.weight(1f)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(Modifier.padding(10.dp)) {
-                    Text(phoneName, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("BAT ${phoneBattery ?: "--"}%", color = AccentTeal, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-                    Text("THIS PHONE", color = TextSecondary, fontSize = 10.sp)
+                Text("DEVICE ECOSYSTEM", color = TextSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                Surface(
+                    color = linkColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(0.8.dp, linkColor.copy(alpha = 0.5f))
+                ) {
+                    Text(
+                        linkBadge,
+                        color = linkColor,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                    )
                 }
             }
-
-            // Geometric Link Line + Subtle Pulse
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(74.dp)) {
-                Canvas(modifier = Modifier.fillMaxWidth().height(18.dp)) {
-                    val y = size.height / 2f
-                    drawLine(
-                        color = linkColor,
-                        start = Offset(6f, y),
-                        end = Offset(size.width - 6f, y),
-                        strokeWidth = if (active) 4f else 2.5f,
-                        pathEffect = if (active) null else PathEffect.dashPathEffect(floatArrayOf(8f, 6f))
-                    )
-                    drawCircle(color = linkColor, radius = 5f, center = Offset(6f, y))
-                    drawCircle(color = linkColor, radius = 5f, center = Offset(size.width - 6f, y))
-                    if (active && animatePulse) {
-                        val px = 10f + pulseProgress * (size.width - 20f)
-                        drawCircle(color = AccentTeal, radius = 6f, center = Offset(px, y))
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    color = CanvasBlack.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, ConsoleBorder),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(Modifier.padding(11.dp)) {
+                        Text("MOBILE", color = TextSecondary, fontSize = 9.5.sp, letterSpacing = 1.sp)
+                        Text(phoneName, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(2.dp))
+                        Text("BAT ${phoneBattery ?: "--"}%", color = AccentTeal, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                     }
                 }
-                Text(linkBadge, color = linkColor, fontFamily = FontFamily.Monospace, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(64.dp)) {
+                    Canvas(modifier = Modifier.fillMaxWidth().height(20.dp)) {
+                        val y = size.height / 2f
+                        drawLine(
+                            color = linkColor,
+                            start = Offset(6f, y),
+                            end = Offset(size.width - 6f, y),
+                            strokeWidth = if (active) 3.5f else 2f,
+                            pathEffect = if (active) null else PathEffect.dashPathEffect(floatArrayOf(7f, 5f))
+                        )
+                        drawCircle(color = linkColor, radius = 4.5f, center = Offset(6f, y))
+                        drawCircle(color = linkColor, radius = 4.5f, center = Offset(size.width - 6f, y))
+                        if (active && animatePulse) {
+                            val px = 10f + pulseProgress * (size.width - 20f)
+                            drawCircle(color = AccentTeal.copy(alpha = 0.25f), radius = 10f, center = Offset(px, y))
+                            drawCircle(color = AccentTeal, radius = 5f, center = Offset(px, y))
+                        }
+                    }
+                }
+
+                Surface(
+                    color = CanvasBlack.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, if (laptop == null) WarningAmber else ConsoleBorder),
+                    modifier = Modifier.weight(1f).clickable(enabled = laptop == null) { onPairClick() }
+                ) {
+                    Column(Modifier.padding(11.dp)) {
+                        Text("LAPTOP", color = TextSecondary, fontSize = 9.5.sp, letterSpacing = 1.sp)
+                        Text(laptop?.deviceName ?: "Tap to Pair", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = if (lastConnectedUtc != null && laptop != null) "SEEN ${lastConnectedUtc.takeLast(8).take(5)}" else (laptop?.lanEndpoint ?: "UNPAIRED"),
+                            color = if (laptop != null) TextSecondary else WarningAmber,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
 
-            // Laptop Tile
-            Surface(
-                color = CanvasBlack,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, if (laptop == null) WarningAmber else ConsoleBorder),
-                modifier = Modifier.weight(1f).clickable(enabled = laptop == null) { onPairClick() }
-            ) {
-                Column(Modifier.padding(10.dp)) {
-                    Text(laptop?.deviceName ?: "Tap to Pair", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        text = laptop?.lanEndpoint ?: "UNPAIRED",
-                        color = if (laptop != null) TextSecondary else WarningAmber,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 10.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+            // Multi-Laptop Fleet Switcher Strip (link 2+ laptops seamlessly!)
+            Spacer(Modifier.height(12.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(allLaptops) { itemLaptop ->
+                    val isSel = itemLaptop.deviceId == laptop?.deviceId
+                    FilterChip(
+                        selected = isSel,
+                        onClick = { onSelectLaptop(itemLaptop) },
+                        label = { Text(itemLaptop.deviceName, fontSize = 11.sp, maxLines = 1) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = AccentTeal.copy(alpha = 0.18f),
+                            selectedLabelColor = AccentTeal,
+                            containerColor = CanvasBlack,
+                            labelColor = TextSecondary
+                        )
                     )
-                    Text(
-                        text = if (lastConnectedUtc != null) "SEEN ${lastConnectedUtc.takeLast(8).take(5)}" else "WINDOWS",
-                        color = TextSecondary,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 10.sp
+                }
+                item {
+                    AssistChip(
+                        onClick = onPairClick,
+                        label = { Text("+ Add Laptop", fontSize = 11.sp, color = AccentTeal) }
                     )
                 }
             }

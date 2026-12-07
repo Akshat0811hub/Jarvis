@@ -60,6 +60,13 @@ class JarvisMeshClient(private val vault: SecureVault) {
         return updated
     }
 
+    suspend fun switchActiveLaptop(deviceId: String): ConnectionState {
+        vault.setActiveLaptopId(deviceId)
+        clearActiveTunnel(ConnectionState.Connecting, "Switching active laptop")
+        manualDisconnect = false
+        return connectAndAuthenticate()
+    }
+
     private fun setState(state: ConnectionState) {
         currentState = state
         onConnectionStateChanged?.invoke(state)

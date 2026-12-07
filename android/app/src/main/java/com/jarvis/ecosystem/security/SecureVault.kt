@@ -80,23 +80,43 @@ class SecureVault(context: Context) {
     }
 
     fun savePairedLaptop(laptop: PairedLaptop) {
-        val obj = JSONObject().apply {
-            put("deviceId", laptop.deviceId)
-            put("deviceName", laptop.deviceName)
-            put("signingPublicKeyBase64", laptop.signingPublicKeyBase64)
-            put("keyAgreementPublicKeyBase64", laptop.keyAgreementPublicKeyBase64)
-            put("lanEndpoint", laptop.lanEndpoint ?: "")
-            put("vpnEndpoint", laptop.vpnEndpoint ?: "")
-            put("port", laptop.port)
-        }
-        prefs.edit().putString("paired_laptop", obj.toString()).apply()
+        val current = loadPairedLaptops().filterNot { it.deviceId == laptop.deviceId }.toMutableList()
+        current.add(0, laptop)
+        persistPairedLaptops(current)
+        setActiveLaptopId(laptop.deviceId)
     }
 
-    fun loadPairedLaptop(): PairedLaptop? {
-        val raw = prefs.getString("paired_laptop", null) ?: return null
+    fun loadPairedLaptops(): List<PairedLaptop> {
+        val rawArr = prefs.getString("paired_laptops_v2", null)
+        if (!rawArr.isNullOrBlank()) {
+            return try {
+                val arr = JSONArray(rawArr)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        add(
+                            PairedLaptop(
+                                deviceId = o.getString("deviceId"),
+                                deviceName = o.getString("deviceName"),
+                                signingPublicKeyBase64 = o.getString("signingPublicKeyBase64"),
+                                keyAgreementPublicKeyBase64 = o.getString("keyAgreementPublicKeyBase64"),
+                                lanEndpoint = o.optString("lanEndpoint").ifBlank { null },
+                                vpnEndpoint = o.optString("vpnEndpoint").ifBlank { null },
+                                port = o.optInt("port", 8443)
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        // Backward-compatible migration from v1 single paired_laptop record
+        val legacyRaw = prefs.getString("paired_laptop", null) ?: return emptyList()
         return try {
-            val obj = JSONObject(raw)
-            PairedLaptop(
+            val obj = JSONObject(legacyRaw)
+            val migrated = PairedLaptop(
                 deviceId = obj.getString("deviceId"),
                 deviceName = obj.getString("deviceName"),
                 signingPublicKeyBase64 = obj.getString("signingPublicKeyBase64"),
@@ -105,13 +125,57 @@ class SecureVault(context: Context) {
                 vpnEndpoint = obj.optString("vpnEndpoint").ifBlank { null },
                 port = obj.optInt("port", 8443)
             )
+            persistPairedLaptops(listOf(migrated))
+            setActiveLaptopId(migrated.deviceId)
+            listOf(migrated)
         } catch (_: Exception) {
-            null
+            emptyList()
         }
     }
 
-    fun revokePairedLaptop() {
+    private fun persistPairedLaptops(list: List<PairedLaptop>) {
+        val arr = JSONArray()
+        list.forEach { laptop ->
+            arr.put(JSONObject().apply {
+                put("deviceId", laptop.deviceId)
+                put("deviceName", laptop.deviceName)
+                put("signingPublicKeyBase64", laptop.signingPublicKeyBase64)
+                put("keyAgreementPublicKeyBase64", laptop.keyAgreementPublicKeyBase64)
+                put("lanEndpoint", laptop.lanEndpoint ?: "")
+                put("vpnEndpoint", laptop.vpnEndpoint ?: "")
+                put("port", laptop.port)
+            })
+        }
+        prefs.edit().putString("paired_laptops_v2", arr.toString()).apply()
+    }
+
+    fun getActiveLaptopId(): String? = prefs.getString("active_laptop_id", null)
+
+    fun setActiveLaptopId(deviceId: String) {
+        prefs.edit().putString("active_laptop_id", deviceId).apply()
+    }
+
+    fun loadPairedLaptop(): PairedLaptop? {
+        val all = loadPairedLaptops()
+        if (all.isEmpty()) return null
+        val activeId = getActiveLaptopId()
+        return all.firstOrNull { it.deviceId == activeId } ?: all.first()
+    }
+
+    fun revokePairedLaptop(deviceId: String? = null) {
+        val targetId = deviceId ?: loadPairedLaptop()?.deviceId
+        if (targetId == null) {
+            prefs.edit().remove("paired_laptop").remove("paired_laptops_v2").remove("active_laptop_id").apply()
+            return
+        }
+        val remaining = loadPairedLaptops().filterNot { it.deviceId == targetId }
+        persistPairedLaptops(remaining)
         prefs.edit().remove("paired_laptop").apply()
+        if (remaining.isNotEmpty()) {
+            setActiveLaptopId(remaining.first().deviceId)
+        } else {
+            prefs.edit().remove("active_laptop_id").apply()
+        }
     }
 
     fun saveMemory(key: String, value: String) {
