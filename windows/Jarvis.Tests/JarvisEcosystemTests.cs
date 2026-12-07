@@ -377,4 +377,39 @@ public sealed class JarvisEcosystemTests : IDisposable
         Assert.True(server.CancelQueuedNotification("alert-stable-1"));
         Assert.Equal("Cancelled", server.GetNotificationTimeline().First().Status);
     }
+
+    [Fact]
+    public async Task MeshServer_PowerResume_PrunesStaleStateAndPreservesQueuedAlerts()
+    {
+        var acl = new AccessControlEngine(_secretStore, _ => true);
+        var identity = new DeviceIdentityManager(_secretStore);
+        var detector = new HardwareDetector();
+        var auto = new DesktopAutomationEngine(acl, _database, detector);
+        var loc = new WindowsLocationService(identity.LocalIdentity.DeviceId, identity.LocalIdentity.DeviceName, _database, _secretStore);
+        var ai = new LocalAiEngine();
+        using var server = new JarvisMeshServer(identity, acl, _database, auto, loc, ai, port: 18444);
+
+        var queued = await server.QueueOrSendNotificationAsync("oneplus-13", "Build", "CI Passed", "Build Results", expiryMinutes: 15, explicitAlertId: "alert-wake-1");
+        Assert.Equal("Queued", queued.Status);
+
+        await server.HandleWindowsPowerResumeAsync();
+        Assert.False(server.IsPeerConnected("oneplus-13"));
+        Assert.Equal("Queued", server.GetNotificationTimeline().First(a => a.AlertId == "alert-wake-1").Status);
+    }
+
+    [Fact]
+    public void AccessControl_MultipleSessions_SelectsValidAndRejectsExpired()
+    {
+        var acl = new AccessControlEngine(_secretStore, _ => true);
+        var oldExpired = new ActiveSession("s-old", "oneplus-13", new byte[32], DateTimeOffset.UtcNow.AddHours(-2), DateTimeOffset.UtcNow.AddMinutes(-5), ConnectionState.ConnectedLocally);
+        var fresh = new ActiveSession("s-fresh", "oneplus-13", new byte[32], DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddHours(1), ConnectionState.ConnectedRemotely);
+        acl.RegisterSession(oldExpired);
+        acl.RegisterSession(fresh);
+
+        Assert.Null(acl.ValidateSession("s-old", "oneplus-13"));
+        var valid = acl.ValidateSession("s-fresh", "oneplus-13");
+        Assert.NotNull(valid);
+        Assert.Equal("s-fresh", valid!.SessionId);
+        Assert.Single(acl.GetActiveSessions());
+    }
 }

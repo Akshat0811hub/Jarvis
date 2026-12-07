@@ -57,6 +57,9 @@ class JarvisMeshClient(private val vault: SecureVault) {
     private var manualDisconnect = false
 
     @Volatile
+    var preferVpnRoute: Boolean = false
+
+    @Volatile
     var lastFailureReason: String? = null
         private set
 
@@ -226,8 +229,13 @@ class JarvisMeshClient(private val vault: SecureVault) {
 
         setState(ConnectionState.Connecting)
         val candidates = buildList {
-            if (!laptop.lanEndpoint.isNullOrBlank()) add(Pair(laptop.lanEndpoint, ConnectionState.ConnectedLocally))
-            if (!laptop.vpnEndpoint.isNullOrBlank()) add(Pair(laptop.vpnEndpoint, ConnectionState.ConnectedRemotely))
+            if (preferVpnRoute) {
+                if (!laptop.vpnEndpoint.isNullOrBlank()) add(Pair(laptop.vpnEndpoint, ConnectionState.ConnectedRemotely))
+                if (!laptop.lanEndpoint.isNullOrBlank()) add(Pair(laptop.lanEndpoint, ConnectionState.ConnectedLocally))
+            } else {
+                if (!laptop.lanEndpoint.isNullOrBlank()) add(Pair(laptop.lanEndpoint, ConnectionState.ConnectedLocally))
+                if (!laptop.vpnEndpoint.isNullOrBlank()) add(Pair(laptop.vpnEndpoint, ConnectionState.ConnectedRemotely))
+            }
         }
 
         for ((host, expectedType) in candidates) {
@@ -426,33 +434,38 @@ class JarvisMeshClient(private val vault: SecureVault) {
         otaDir.mkdirs()
         val tempFile = File(otaDir, "${manifest.artifactId}.download.tmp")
         val finalFile = File(otaDir, manifest.fileName)
-        if (tempFile.exists()) tempFile.delete()
+        var existingBytes = if (tempFile.exists()) tempFile.length() else 0L
+        if (manifest.sizeBytes > 0 && existingBytes > manifest.sizeBytes) {
+            tempFile.delete()
+            existingBytes = 0L
+        }
 
         try {
-            val req = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url("$base/api/v1/ota/download/${manifest.artifactId}")
                 .header("X-Jarvis-Device-Id", vault.localIdentity.deviceId)
                 .header("X-Jarvis-Session-Id", sid)
                 .get()
-                .build()
+            if (existingBytes > 0L) {
+                reqBuilder.header("Range", "bytes=$existingBytes-")
+            }
 
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
+            http.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful && resp.code != 206) {
                     return@withContext Result.failure(IllegalStateException("APK download failed (HTTP ${resp.code})."))
                 }
+                val isResuming = resp.code == 206 && existingBytes > 0L
                 val body = resp.body ?: throw IllegalStateException("Empty APK stream.")
-                val total = if (manifest.sizeBytes > 0) manifest.sizeBytes else body.contentLength()
-                val digest = MessageDigest.getInstance("SHA-256")
-                var downloaded = 0L
+                val total = if (manifest.sizeBytes > 0) manifest.sizeBytes else (existingBytes + body.contentLength())
+                var downloaded = if (isResuming) existingBytes else 0L
                 val buf = ByteArray(32 * 1024)
 
                 body.byteStream().use { input ->
-                    FileOutputStream(tempFile).use { output ->
+                    FileOutputStream(tempFile, isResuming).use { output ->
                         while (true) {
                             val read = input.read(buf)
                             if (read <= 0) break
                             output.write(buf, 0, read)
-                            digest.update(buf, 0, read)
                             downloaded += read
                             if (total > 0) {
                                 onProgress?.invoke(((downloaded * 100) / total).toInt().coerceIn(0, 100))
@@ -461,10 +474,19 @@ class JarvisMeshClient(private val vault: SecureVault) {
                     }
                 }
 
+                // Compute full-file SHA-256 over the completed temp file (covers resumed + fresh downloads)
+                val digest = MessageDigest.getInstance("SHA-256")
+                tempFile.inputStream().use { fis ->
+                    while (true) {
+                        val r = fis.read(buf)
+                        if (r <= 0) break
+                        digest.update(buf, 0, r)
+                    }
+                }
                 val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
                 if (!actualSha.equals(manifest.sha256Hex, ignoreCase = true)) {
                     tempFile.delete()
-                    return@withContext Result.failure(SecurityException("SHA-256 integrity mismatch! Downloaded file removed."))
+                    return@withContext Result.failure(SecurityException("SHA-256 integrity mismatch! Corrupted file removed."))
                 }
                 if (finalFile.exists()) finalFile.delete()
                 if (!tempFile.renameTo(finalFile)) {
@@ -474,8 +496,8 @@ class JarvisMeshClient(private val vault: SecureVault) {
             }
             Result.success(finalFile)
         } catch (e: Exception) {
-            runCatching { tempFile.delete() }
-            Result.failure(IllegalStateException("Update interrupted: ${e.message}"))
+            // Keep partial tempFile intact so the next attempt can resume from existingBytes!
+            Result.failure(IllegalStateException("Update interrupted (partial download saved for resume): ${e.message}"))
         }
     }
 
@@ -690,7 +712,6 @@ class JarvisMeshClient(private val vault: SecureVault) {
                     if (!isConnected || nearExpiry) {
                         if (nearExpiry) lastFailureReason = "Refreshing expiring session..."
                         val next = connectAndAuthenticate()
-                        setState(next)
                         if (next == ConnectionState.ConnectedLocally || next == ConnectionState.ConnectedRemotely) {
                             backoffMs = 2000L
                             runCatching { syncFileIndex() }

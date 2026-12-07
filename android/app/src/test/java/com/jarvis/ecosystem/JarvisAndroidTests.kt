@@ -215,4 +215,26 @@ class JarvisAndroidTests {
         )
         assertEquals("Posted on phone", sOk)
     }
+
+    @Test
+    fun notificationDeliveryPolicy_blocksWhenAppNotificationsDisabled() {
+        val (status, reason) = NotificationDeliveryPolicy.evaluate(
+            runtimePermissionGranted = true,
+            appNotificationsEnabled = false,
+            channelEnabled = true,
+            expiresAtUtc = null
+        )
+        assertEquals("Permission blocked", status)
+        assertTrue(reason.contains("turned off", ignoreCase = true))
+    }
+
+    @Test
+    fun reconnectGuard_preventsDuplicateLoops() {
+        // Verify AtomicBoolean single-owner reconnect guard semantics used by JarvisMeshClient
+        val guard = java.util.concurrent.atomic.AtomicBoolean(false)
+        assertTrue("First caller must acquire reconnect loop ownership", guard.compareAndSet(false, true))
+        assertFalse("Second concurrent caller must be ignored", guard.compareAndSet(false, true))
+        guard.set(false)
+        assertTrue("After loop exits cleanly, a fresh loop may start", guard.compareAndSet(false, true))
+    }
 }

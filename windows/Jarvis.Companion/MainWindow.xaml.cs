@@ -120,6 +120,16 @@ public partial class MainWindow : Window
 
         Closing += MainWindow_Closing;
         SourceInitialized += (_, _) => RegisterGlobalCommandBarHotkey();
+        Microsoft.Win32.SystemEvents.PowerModeChanged += OnWindowsPowerModeChanged;
+    }
+
+    private void OnWindowsPowerModeChanged(object? sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == Microsoft.Win32.PowerModes.Resume)
+        {
+            _ = _meshServer.HandleWindowsPowerResumeAsync();
+            Dispatcher.BeginInvoke(RefreshDeviceBridge);
+        }
     }
 
     private void RegisterGlobalCommandBarHotkey()
@@ -401,6 +411,7 @@ public partial class MainWindow : Window
 
     private void ShutdownCompletely()
     {
+        try { Microsoft.Win32.SystemEvents.PowerModeChanged -= OnWindowsPowerModeChanged; } catch { }
         try
         {
             var helper = new WindowInteropHelper(this);

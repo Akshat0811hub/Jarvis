@@ -328,13 +328,20 @@ class JarvisConnectionService : Service() {
                 .build()
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    val caps = cm.getNetworkCapabilities(network)
+                    val onWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                    val onVpnOrCell = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true ||
+                        caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+                    JarvisRuntime.meshClient.preferVpnRoute = !onWifi && onVpnOrCell
                     JarvisRuntime.meshClient.triggerImmediateReconnect("Network available — reconnecting")
                 }
 
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
-                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                    ) {
+                    val onWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    val onVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                    val onCell = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                    if (onVpn || onWifi || onCell) {
+                        JarvisRuntime.meshClient.preferVpnRoute = !onWifi && (onVpn || onCell)
                         JarvisRuntime.meshClient.triggerImmediateReconnect("Network route changed")
                     }
                 }
@@ -362,6 +369,21 @@ class JarvisConnectionService : Service() {
     }
 
     private fun handleIncomingLaptopCommand(cmd: CommandRequest) {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val wakeLock = runCatching {
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Jarvis:BgCommand")?.apply {
+                setReferenceCounted(false)
+                acquire(15_000L) // Short bounded wake-lock while handling locked-screen command
+            }
+        }.getOrNull()
+        try {
+            handleIncomingLaptopCommandInner(cmd)
+        } finally {
+            runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
+        }
+    }
+
+    private fun handleIncomingLaptopCommandInner(cmd: CommandRequest) {
         val vault = JarvisRuntime.vault
         val mesh = JarvisRuntime.meshClient
         val locationEngine = JarvisRuntime.locationEngine
