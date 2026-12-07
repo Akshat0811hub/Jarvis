@@ -40,4 +40,8 @@ New-NetFirewallRule `
     -Profile Public `
     -Description "Explicitly blocks JARVIS Companion port from public untrusted networks."
 
-Write-Host "Firewall hardening complete. Public internet access to port $Port is blocked."
+# Register HTTP.sys URLACL for standard-user LAN/VPN binding on port $Port
+netsh http delete urlacl url="http://+:$Port/" 2>$null | Out-Null
+netsh http add urlacl url="http://+:$Port/" user=Everyone | Out-Null
+
+Write-Host "Firewall hardening and standard-user URLACL complete. Public internet access to port $Port is blocked."

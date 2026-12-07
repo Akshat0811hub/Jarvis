@@ -102,12 +102,19 @@ public sealed class JarvisMeshServer : IDisposable
         }
         catch
         {
-            _listener = new HttpListener();
-            _listener.Prefixes.Add($"http://localhost:{Port}/");
-            var (lan, vpn, _) = HardwareDetector.DetectNetworkEndpoints();
-            if (!string.IsNullOrWhiteSpace(lan)) _listener.Prefixes.Add($"http://{lan}:{Port}/");
-            if (!string.IsNullOrWhiteSpace(vpn)) _listener.Prefixes.Add($"http://{vpn}:{Port}/");
-            _listener.Start();
+            try
+            {
+                _listener = new HttpListener();
+                _listener.Prefixes.Add($"http://localhost:{Port}/");
+                _listener.Start();
+                OnServerLog?.Invoke($"Bound to localhost:{Port} (standard user mode). Run netsh http add urlacl url=http://+:{Port}/ user=Everyone once as admin for direct LAN binding.");
+            }
+            catch (Exception ex)
+            {
+                OnServerLog?.Invoke($"Mesh server listener failed to start: {ex.Message}");
+                _listener = null;
+                return;
+            }
         }
 
         OnServerLog?.Invoke($"JARVIS Mesh Server listening on port {Port} (Private LAN & WireGuard/Tailscale only).");
