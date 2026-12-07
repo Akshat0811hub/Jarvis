@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
@@ -40,6 +42,15 @@ public partial class MainWindow : Window
     private double _pulsePos;
     private bool _lostDeviceMode;
     private bool _trayHintShown;
+    private HwndSource? _hwndSource;
+    private const int HotkeyId = 0x4A56; // 'JV' -> Ctrl+Alt+J
+    private const int WmHotkey = 0x0312;
+
+    [DllImport("user32.dll")]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll")]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
     public MainWindow()
     {
@@ -108,6 +119,34 @@ public partial class MainWindow : Window
         _pulseTimer.Start();
 
         Closing += MainWindow_Closing;
+        SourceInitialized += (_, _) => RegisterGlobalCommandBarHotkey();
+    }
+
+    private void RegisterGlobalCommandBarHotkey()
+    {
+        try
+        {
+            var helper = new WindowInteropHelper(this);
+            _hwndSource = HwndSource.FromHwnd(helper.Handle);
+            _hwndSource?.AddHook(WndProcHotkeyHook);
+            // MOD_ALT (0x0001) | MOD_CONTROL (0x0002), VK_J (0x4A)
+            RegisterHotKey(helper.Handle, HotkeyId, 0x0001 | 0x0002, 0x4A);
+        }
+        catch { }
+    }
+
+    private IntPtr WndProcHotkeyHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == WmHotkey && wParam.ToInt32() == HotkeyId)
+        {
+            Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
+            SwitchScreen("Assistant");
+            TxtCommandInput.Focus();
+            handled = true;
+        }
+        return IntPtr.Zero;
     }
 
     private void PopulateInitialScreens()
@@ -362,6 +401,13 @@ public partial class MainWindow : Window
 
     private void ShutdownCompletely()
     {
+        try
+        {
+            var helper = new WindowInteropHelper(this);
+            UnregisterHotKey(helper.Handle, HotkeyId);
+            _hwndSource?.RemoveHook(WndProcHotkeyHook);
+        }
+        catch { }
         _pulseTimer.Stop();
         _meshServer.Dispose();
         if (_trayIcon is not null)

@@ -79,7 +79,7 @@ fun JarvisApp(
     vault: SecureVault,
     meshClient: JarvisMeshClient,
     locationEngine: PhoneLocationEngine,
-    launchedViaVoiceAssistant: Boolean = false,
+    voiceLaunchTrigger: Int = 0,
     onSpeak: (String) -> Unit,
     onStartVoiceInput: ((Result<String>) -> Unit) -> Unit,
     onVerifyLocalOwner: (String, (Boolean) -> Unit) -> Unit,
@@ -435,6 +435,41 @@ fun JarvisApp(
         }
 
         executeResolvedIntent(intent)
+    }
+
+    // Auto-start voice listening when launched from NoiseFit Endeavour Pro lower button or Quick Settings Tile
+    LaunchedEffect(voiceLaunchTrigger) {
+        if (voiceLaunchTrigger > 0) {
+            activeSubScreen = null
+            activeTab = MainTab.Home
+            commandStatusLabel = "WATCH VOICE LISTENING..."
+            onStartVoiceInput { res ->
+                res.onSuccess { spoken ->
+                    val low = spoken.lowercase()
+                    when {
+                        low.contains("start coding") -> {
+                            transcript = transcript + "YOU (WATCH): $spoken"
+                            executeNaturalCommand("open vscode on laptop")
+                            executeNaturalCommand("open github on laptop")
+                        }
+                        low.contains("focus timer") || low.contains("start focus") -> {
+                            transcript = transcript + "YOU (WATCH): $spoken"
+                            val (_, msg) = PhoneAssistantActions.setTimer(context, 25)
+                            transcript = transcript + "JARVIS: $msg"
+                            if (speakResponses) onSpeak(msg)
+                        }
+                        low.contains("laptop status") || low.contains("morning brief") -> {
+                            transcript = transcript + "YOU (WATCH): $spoken"
+                            executeNaturalCommand("Jarvis, laptop ki battery kitni hai?")
+                        }
+                        else -> executeNaturalCommand(spoken)
+                    }
+                }.onFailure { err ->
+                    commandStatusLabel = "WATCH VOICE READY"
+                    transcript = transcript + "JARVIS: ${err.message}"
+                }
+            }
+        }
     }
 
     val handsFreeListener = remember {
@@ -1283,9 +1318,9 @@ fun JarvisApp(
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
                                     ) { Text("Wrap Up", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                                 }
-                                if (launchedViaVoiceAssistant) {
+                                if (voiceLaunchTrigger > 0) {
                                     Spacer(Modifier.height(8.dp))
-                                    Text("Experimental Watch Voice Launch Detected", color = WarningAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("Watch / Tile Voice Launch Active", color = AccentTeal, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                     Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         OutlinedButton(onClick = { executeNaturalCommand("Jarvis, laptop ki battery kitni hai?") }, modifier = Modifier.weight(1f)) {
                                             Text("Laptop Status", fontSize = 11.sp, maxLines = 1)
@@ -1790,12 +1825,27 @@ fun JarvisApp(
                                     }
                                 }
                                 Spacer(Modifier.height(8.dp))
-                                Text("Experimental: Watch Lower-Button Voice Prototypes", color = WarningAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text("Watch Lower-Button Voice Setup (NoiseFit Endeavour Pro)", color = WarningAmber, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                                 Text(
-                                    "On OnePlus, set Default Digital Assistant or trigger Voice Command to test launching J.A.R.V.I.S. from the watch's lower button.",
+                                    "1. Tap 'Set Default Assistant' below → select J.A.R.V.I.S. as Digital Assistant App.\n" +
+                                        "2. In NoiseFit app → Endeavour Pro → AI Voice / Lower Button → ensure Bluetooth Calling audio is connected.\n" +
+                                        "3. Press the Endeavour Pro lower button → J.A.R.V.I.S. wakes & listens automatically for 'Laptop Status', 'Start Focus Timer', 'Start Coding', or any Hinglish command!",
                                     color = TextSecondary,
                                     fontSize = 11.sp
                                 )
+                                Spacer(Modifier.height(6.dp))
+                                Button(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                        }.onFailure {
+                                            runCatching {
+                                                context.startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Set J.A.R.V.I.S. as Default Digital Assistant", fontSize = 11.5.sp) }
                                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     OutlinedButton(onClick = { executeNaturalCommand("Jarvis, laptop ki battery kitni hai?") }, modifier = Modifier.weight(1f)) {
                                         Text("Laptop Status", fontSize = 10.5.sp, maxLines = 1)

@@ -49,7 +49,14 @@ public sealed class JarvisMeshServer : IDisposable
     private UdpClient? _udpBeacon;
     private CancellationTokenSource? _cts;
 
-    private readonly ConcurrentDictionary<string, WebSocket> _connectedSockets = new();
+    private sealed class ConnectedPeerSocket
+    {
+        public required WebSocket Socket { get; init; }
+        public required string SessionId { get; init; }
+        public SemaphoreSlim SendLock { get; } = new(1, 1);
+    }
+
+    private readonly ConcurrentDictionary<string, ConnectedPeerSocket> _connectedSockets = new();
     private readonly ConcurrentDictionary<string, DeviceLocationReport> _peerLocations = new();
     private readonly ConcurrentDictionary<string, DeviceStatusSnapshot> _peerStatuses = new();
     private readonly ConcurrentDictionary<string, FileTransferState> _activeTransfers = new();
@@ -99,16 +106,41 @@ public sealed class JarvisMeshServer : IDisposable
         Port = port;
     }
 
+    public bool IsPeerConnected(string peerDeviceId) =>
+        _connectedSockets.TryGetValue(peerDeviceId, out var entry) && entry.Socket.State == WebSocketState.Open;
+
+    public async Task HandleWindowsPowerResumeAsync()
+    {
+        int pruned = 0;
+        foreach (var kv in _connectedSockets.ToArray())
+        {
+            if (kv.Value.Socket.State != WebSocketState.Open)
+            {
+                if (_connectedSockets.TryRemove(kv.Key, out var removed))
+                {
+                    pruned++;
+                    try { removed.Socket.Dispose(); } catch { }
+                }
+            }
+        }
+        OnServerLog?.Invoke($"Windows woke from sleep (pruned {pruned} stale socket(s); ready for instant phone reconnect).");
+        if (_connectedSockets.IsEmpty && !_accessControl.IsLockdownActive)
+        {
+            UpdatePeerState(ConnectionState.Offline, "Windows resumed from sleep — awaiting phone reconnect");
+        }
+        await Task.CompletedTask;
+    }
+
     public async Task CloseAllLiveWebSocketsAsync(string reason)
     {
         foreach (var kv in _connectedSockets.ToArray())
         {
-            if (_connectedSockets.TryRemove(kv.Key, out var ws))
+            if (_connectedSockets.TryRemove(kv.Key, out var entry))
             {
                 try
                 {
-                    if (ws.State == WebSocketState.Open)
-                        await ws.CloseAsync(WebSocketCloseStatus.PolicyViolation, reason, CancellationToken.None);
+                    if (entry.Socket.State == WebSocketState.Open)
+                        await entry.Socket.CloseAsync(WebSocketCloseStatus.PolicyViolation, reason, CancellationToken.None);
                 }
                 catch { }
             }
@@ -571,7 +603,12 @@ public sealed class JarvisMeshServer : IDisposable
         }
 
         var ws = await ctx.WebSockets.AcceptWebSocketAsync();
-        _connectedSockets[deviceId] = ws;
+        var peerSocket = new ConnectedPeerSocket { Socket = ws, SessionId = sessionId };
+        if (_connectedSockets.TryGetValue(deviceId, out var previous) && !ReferenceEquals(previous.Socket, ws))
+        {
+            try { previous.Socket.Abort(); } catch { }
+        }
+        _connectedSockets[deviceId] = peerSocket;
         var remoteIp = ctx.Connection.RemoteIpAddress ?? IPAddress.Loopback;
         var connState = IsTailscaleOrWireGuardAddress(remoteIp) ? ConnectionState.ConnectedRemotely : ConnectionState.ConnectedLocally;
         UpdatePeerState(connState, $"Live encrypted tunnel established with {deviceId}");
@@ -579,14 +616,22 @@ public sealed class JarvisMeshServer : IDisposable
         // Flush any non-expired queued notifications as soon as the phone tunnel comes online
         _ = Task.Run(() => FlushQueuedNotificationsAsync(deviceId));
 
-        byte[] buffer = new byte[1024 * 256];
+        byte[] buffer = new byte[64 * 1024];
         try
         {
             while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
             {
-                var result = await ws.ReceiveAsync(buffer, ct);
+                using var ms = new MemoryStream();
+                WebSocketReceiveResult result;
+                do
+                {
+                    result = await ws.ReceiveAsync(buffer, ct);
+                    if (result.MessageType == WebSocketMessageType.Close) break;
+                    ms.Write(buffer, 0, result.Count);
+                } while (!result.EndOfMessage && ms.Length < 4 * 1024 * 1024);
+
                 if (result.MessageType == WebSocketMessageType.Close) break;
-                string msg = Encoding.UTF8.GetString(buffer, 0, result.Count);
+                string msg = Encoding.UTF8.GetString(ms.ToArray());
                 var env = JsonSerializer.Deserialize<EncryptedEnvelope>(msg);
                 if (env is not null)
                 {
@@ -594,7 +639,13 @@ public sealed class JarvisMeshServer : IDisposable
                     if (reply is not null)
                     {
                         byte[] outBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(reply));
-                        await ws.SendAsync(outBytes, WebSocketMessageType.Text, true, ct);
+                        await peerSocket.SendLock.WaitAsync(ct);
+                        try
+                        {
+                            if (ws.State == WebSocketState.Open)
+                                await ws.SendAsync(outBytes, WebSocketMessageType.Text, true, ct);
+                        }
+                        finally { peerSocket.SendLock.Release(); }
                     }
                 }
             }
@@ -603,7 +654,7 @@ public sealed class JarvisMeshServer : IDisposable
         finally
         {
             // Only remove if this socket is still the active socket for deviceId (prevents stale-socket race)
-            if (_connectedSockets.TryGetValue(deviceId, out var current) && ReferenceEquals(current, ws))
+            if (_connectedSockets.TryGetValue(deviceId, out var current) && ReferenceEquals(current, peerSocket))
             {
                 _connectedSockets.TryRemove(deviceId, out _);
                 UpdatePeerState(ConnectionState.Offline, $"Peer {deviceId} disconnected");
@@ -654,7 +705,7 @@ public sealed class JarvisMeshServer : IDisposable
 
         _alertTimeline[alertId] = item;
 
-        if (_connectedSockets.TryGetValue(peerDeviceId, out var ws) && ws.State == WebSocketState.Open)
+        if (_connectedSockets.TryGetValue(peerDeviceId, out var peerEntry) && peerEntry.Socket.State == WebSocketState.Open)
         {
             var sent = await DispatchAlertNowAsync(item);
             return sent;
@@ -753,10 +804,15 @@ public sealed class JarvisMeshServer : IDisposable
 
     public async Task<bool> SendCommandToPeerAsync(string peerDeviceId, CommandRequest command)
     {
-        if (!_connectedSockets.TryGetValue(peerDeviceId, out var ws) || ws.State != WebSocketState.Open)
+        if (!_connectedSockets.TryGetValue(peerDeviceId, out var peerEntry) || peerEntry.Socket.State != WebSocketState.Open)
             return false;
 
-        var session = _accessControl.GetActiveSessions().FirstOrDefault(s => s.PeerDeviceId == peerDeviceId);
+        // Always use the exact session bound to this live WebSocket (prevents stale-session encryption mismatch)
+        var session = _accessControl.ValidateSession(peerEntry.SessionId, peerDeviceId)
+            ?? _accessControl.GetActiveSessions()
+                .Where(s => s.PeerDeviceId == peerDeviceId)
+                .OrderByDescending(s => s.IssuedAtUtc)
+                .FirstOrDefault();
         if (session is null) return false;
 
         var env = CryptoEngine.SealEnvelope(
@@ -769,8 +825,21 @@ public sealed class JarvisMeshServer : IDisposable
             senderSigningPrivatePkcs8: _identity.SigningPrivateKeyPkcs8);
 
         byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(env));
-        await ws.SendAsync(bytes, WebSocketMessageType.Text, true, CancellationToken.None);
-        return true;
+        await peerEntry.SendLock.WaitAsync();
+        try
+        {
+            if (peerEntry.Socket.State != WebSocketState.Open) return false;
+            await peerEntry.Socket.SendAsync(bytes, WebSocketMessageType.Text, true, CancellationToken.None);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            peerEntry.SendLock.Release();
+        }
     }
 
     private async Task<CommandResponse> HandleDownloadFileAsync(CommandRequest req)
@@ -811,8 +880,13 @@ public sealed class JarvisMeshServer : IDisposable
         string json = JsonSerializer.Serialize(snapshot);
         foreach (var kv in _connectedSockets)
         {
-            if (kv.Value.State != WebSocketState.Open) continue;
-            var session = _accessControl.GetActiveSessions().FirstOrDefault(s => s.PeerDeviceId == kv.Key);
+            var peerEntry = kv.Value;
+            if (peerEntry.Socket.State != WebSocketState.Open) continue;
+            var session = _accessControl.ValidateSession(peerEntry.SessionId, kv.Key)
+                ?? _accessControl.GetActiveSessions()
+                    .Where(s => s.PeerDeviceId == kv.Key)
+                    .OrderByDescending(s => s.IssuedAtUtc)
+                    .FirstOrDefault();
             if (session is null) continue;
             try
             {
@@ -825,7 +899,13 @@ public sealed class JarvisMeshServer : IDisposable
                     sessionKey: session.SharedSecretKey,
                     senderSigningPrivatePkcs8: _identity.SigningPrivateKeyPkcs8);
                 byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(env));
-                await kv.Value.SendAsync(bytes, WebSocketMessageType.Text, true, CancellationToken.None);
+                await peerEntry.SendLock.WaitAsync();
+                try
+                {
+                    if (peerEntry.Socket.State == WebSocketState.Open)
+                        await peerEntry.Socket.SendAsync(bytes, WebSocketMessageType.Text, true, CancellationToken.None);
+                }
+                finally { peerEntry.SendLock.Release(); }
             }
             catch { }
         }
@@ -942,8 +1022,30 @@ public sealed class JarvisMeshServer : IDisposable
             return;
         }
         ctx.Response.ContentType = "application/vnd.android.package-archive";
-        ctx.Response.ContentLength = apk.Length;
+        ctx.Response.Headers["Accept-Ranges"] = "bytes";
         ctx.Response.Headers["Content-Disposition"] = $"attachment; filename=\"{apk.Name}\"";
+
+        // Support HTTP Range resumption for interrupted OTA downloads
+        string? rangeHeader = ctx.Request.Headers["Range"].FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(rangeHeader) && rangeHeader.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase))
+        {
+            string rangeVal = rangeHeader["bytes=".Length..].Trim();
+            string[] parts = rangeVal.Split('-');
+            if (long.TryParse(parts[0], out long start) && start >= 0 && start < apk.Length)
+            {
+                long end = (parts.Length > 1 && long.TryParse(parts[1], out long parsedEnd) && parsedEnd < apk.Length)
+                    ? parsedEnd
+                    : apk.Length - 1;
+                long length = end - start + 1;
+                ctx.Response.StatusCode = 206;
+                ctx.Response.ContentLength = length;
+                ctx.Response.Headers["Content-Range"] = $"bytes {start}-{end}/{apk.Length}";
+                await ctx.Response.SendFileAsync(apk.FullName, start, length);
+                return;
+            }
+        }
+
+        ctx.Response.ContentLength = apk.Length;
         await ctx.Response.SendFileAsync(apk.FullName);
     }
 

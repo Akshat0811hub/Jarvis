@@ -18,8 +18,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import com.jarvis.ecosystem.service.JarvisConnectionService
 import com.jarvis.ecosystem.service.JarvisRuntime
+import com.jarvis.ecosystem.service.JarvisVoiceInteractionSession
 import com.jarvis.ecosystem.ui.JarvisApp
 import com.jarvis.ecosystem.ui.theme.JarvisTheme
 import kotlinx.coroutines.Dispatchers
@@ -32,7 +36,7 @@ import kotlin.math.sqrt
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private var tts: TextToSpeech? = null
-    private var launchedViaVoiceAssistant = false
+    private var voiceLaunchCounter by mutableIntStateOf(0)
 
     private var pendingVoiceResult: ((Result<String>) -> Unit)? = null
     private var pendingOwnerAuthCallback: ((Boolean) -> Unit)? = null
@@ -82,7 +86,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         JarvisConnectionService.start(applicationContext)
 
         tts = TextToSpeech(this, this)
-        launchedViaVoiceAssistant = intent?.action == Intent.ACTION_VOICE_COMMAND || intent?.action == Intent.ACTION_ASSIST
+        if (isVoiceAssistIntent(intent)) {
+            voiceLaunchCounter++
+        }
 
         requestCorePermissions()
 
@@ -92,7 +98,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     vault = JarvisRuntime.vault,
                     meshClient = JarvisRuntime.meshClient,
                     locationEngine = JarvisRuntime.locationEngine,
-                    launchedViaVoiceAssistant = launchedViaVoiceAssistant,
+                    voiceLaunchTrigger = voiceLaunchCounter,
                     onSpeak = { text ->
                         if (JarvisRuntime.vault.isSpeakResponsesEnabled()) {
                             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis-tts")
@@ -110,9 +116,17 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.action == Intent.ACTION_VOICE_COMMAND || intent.action == Intent.ACTION_ASSIST) {
-            launchedViaVoiceAssistant = true
+        if (isVoiceAssistIntent(intent)) {
+            voiceLaunchCounter++
         }
+    }
+
+    private fun isVoiceAssistIntent(intent: Intent?): Boolean {
+        val action = intent?.action ?: return false
+        return action == Intent.ACTION_VOICE_COMMAND ||
+            action == Intent.ACTION_ASSIST ||
+            action == "android.speech.action.VOICE_SEARCH_HANDS_FREE" ||
+            intent.getBooleanExtra(JarvisVoiceInteractionSession.EXTRA_FROM_WATCH_ASSIST, false)
     }
 
     private fun requestCorePermissions() {
