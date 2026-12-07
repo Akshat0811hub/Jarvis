@@ -20,6 +20,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -31,6 +33,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1282,6 +1285,22 @@ fun JarvisApp(
                                     value = commandInput,
                                     onValueChange = { commandInput = it },
                                     label = { Text("Ask anything or type a photo question...") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                    keyboardActions = KeyboardActions(onSend = {
+                                        val cmd = commandInput
+                                        commandInput = ""
+                                        executeNaturalCommand(cmd)
+                                    }),
+                                    trailingIcon = {
+                                        TextButton(onClick = {
+                                            val cmd = commandInput
+                                            commandInput = ""
+                                            executeNaturalCommand(cmd)
+                                        }) {
+                                            Text("↵", color = AccentTeal, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    },
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Spacer(Modifier.height(8.dp))

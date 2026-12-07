@@ -61,6 +61,36 @@ public sealed class DesktopAutomationEngine
     private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
     [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int dwProcessId);
+
+    private static void FocusLaunchedWindowAsync(params string[] processNames)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                AllowSetForegroundWindow(-1); // ASFW_ANY
+                for (int attempt = 0; attempt < 6; attempt++)
+                {
+                    await Task.Delay(350);
+                    foreach (string name in processNames)
+                    {
+                        var proc = Process.GetProcessesByName(name)
+                            .FirstOrDefault(p => p.MainWindowHandle != IntPtr.Zero);
+                        if (proc is not null)
+                        {
+                            ShowWindow(proc.MainWindowHandle, 9); // SW_RESTORE
+                            SetForegroundWindow(proc.MainWindowHandle);
+                            return;
+                        }
+                    }
+                }
+            }
+            catch { }
+        });
+    }
+
+    [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int nIndex);
 
     [DllImport("user32.dll")]
@@ -292,6 +322,10 @@ public sealed class DesktopAutomationEngine
             return new CommandResponse(req.CommandId, false, $"Application '{app}' is not in the JARVIS allowlist. Allowed: {string.Join(", ", AllowedApps.Keys)}.");
 
         Process.Start(new ProcessStartInfo { FileName = target.LaunchTarget, UseShellExecute = true });
+        if (target.LaunchTarget.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            FocusLaunchedWindowAsync("chrome", "msedge", "brave", "firefox");
+        else
+            FocusLaunchedWindowAsync(target.ProcessName);
         return new CommandResponse(req.CommandId, true, $"Opened {app} on Windows.");
     }
 
@@ -429,6 +463,7 @@ public sealed class DesktopAutomationEngine
             ? "https://chatgpt.com/"
             : $"https://chatgpt.com/?q={Uri.EscapeDataString(prompt)}";
         Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+        FocusLaunchedWindowAsync("chrome", "msedge", "brave", "firefox");
         string msg = string.IsNullOrWhiteSpace(prompt)
             ? "Opened ChatGPT in your laptop browser."
             : $"Opened ChatGPT on laptop with prompt: \"{prompt}\".";
@@ -442,6 +477,7 @@ public sealed class DesktopAutomationEngine
             ? "https://www.youtube.com/"
             : $"https://www.youtube.com/results?search_query={Uri.EscapeDataString(query)}";
         Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+        FocusLaunchedWindowAsync("chrome", "msedge", "brave", "firefox");
         return new CommandResponse(req.CommandId, true, string.IsNullOrWhiteSpace(query)
             ? "Opened YouTube on Windows."
             : $"Opened YouTube for '{query}' on Windows.");
@@ -454,6 +490,7 @@ public sealed class DesktopAutomationEngine
             return new CommandResponse(req.CommandId, false, "Please specify a destination for directions.");
         string url = $"https://www.google.com/maps/dir/?api=1&destination={Uri.EscapeDataString(dest)}";
         Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+        FocusLaunchedWindowAsync("chrome", "msedge", "brave", "firefox");
         return new CommandResponse(req.CommandId, true, $"Opened route to '{dest}' in Google Maps.");
     }
 
@@ -462,6 +499,7 @@ public sealed class DesktopAutomationEngine
         string title = req.Parameters.GetValueOrDefault("title", "JARVIS Scheduled Event").Trim();
         string url = $"https://calendar.google.com/calendar/render?action=TEMPLATE&text={Uri.EscapeDataString(title)}";
         Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+        FocusLaunchedWindowAsync("chrome", "msedge", "brave", "firefox");
         return new CommandResponse(req.CommandId, true, $"Opened Google Calendar to block '{title}'.");
     }
 
