@@ -4,43 +4,52 @@
              StartupUri="MainWindow.xaml"
              ShutdownMode="OnExplicitShutdown">
     <Application.Resources>
-        <!-- Project J.A.R.V.I.S. Award-Winning Design System Tokens -->
-        <Color x:Key="MidnightNavyColor">#060A14</Color>
-        <Color x:Key="GraphiteBlackColor">#0D1321</Color>
-        <Color x:Key="GlassSurfaceColor">#141D33</Color>
-        <Color x:Key="GlassBorderColor">#243456</Color>
-        <Color x:Key="ElectricCyanColor">#00E5FF</Color>
-        <Color x:Key="SubtleBlueColor">#3B82F6</Color>
-        <Color x:Key="TextPrimaryColor">#F1F5F9</Color>
-        <Color x:Key="TextSecondaryColor">#94A3B8</Color>
-        <Color x:Key="SuccessColor">#10B981</Color>
-        <Color x:Key="WarningColor">#F59E0B</Color>
-        <Color x:Key="DangerColor">#EF4444</Color>
+        <!-- Project J.A.R.V.I.S. Private Console Design Tokens -->
+        <Color x:Key="CanvasColor">#0B1016</Color>
+        <Color x:Key="SurfaceColor">#121B25</Color>
+        <Color x:Key="SurfaceElevatedColor">#182433</Color>
+        <Color x:Key="BorderColor">#223244</Color>
+        <Color x:Key="AccentTealColor">#55E6C1</Color>
+        <Color x:Key="TextPrimaryColor">#EDF4F7</Color>
+        <Color x:Key="TextSecondaryColor">#9CADBB</Color>
+        <Color x:Key="WarningAmberColor">#F5B041</Color>
+        <Color x:Key="DangerRedColor">#F05252</Color>
 
-        <SolidColorBrush x:Key="MidnightNavyBrush" Color="{StaticResource MidnightNavyColor}"/>
-        <SolidColorBrush x:Key="GraphiteBlackBrush" Color="{StaticResource GraphiteBlackColor}"/>
-        <SolidColorBrush x:Key="GlassSurfaceBrush" Color="{StaticResource GlassSurfaceColor}"/>
-        <SolidColorBrush x:Key="GlassBorderBrush" Color="{StaticResource GlassBorderColor}"/>
-        <SolidColorBrush x:Key="ElectricCyanBrush" Color="{StaticResource ElectricCyanColor}"/>
-        <SolidColorBrush x:Key="SubtleBlueBrush" Color="{StaticResource SubtleBlueColor}"/>
+        <SolidColorBrush x:Key="CanvasBrush" Color="{StaticResource CanvasColor}"/>
+        <SolidColorBrush x:Key="SurfaceBrush" Color="{StaticResource SurfaceColor}"/>
+        <SolidColorBrush x:Key="SurfaceElevatedBrush" Color="{StaticResource SurfaceElevatedColor}"/>
+        <SolidColorBrush x:Key="BorderBrush" Color="{StaticResource BorderColor}"/>
+        <SolidColorBrush x:Key="AccentTealBrush" Color="{StaticResource AccentTealColor}"/>
         <SolidColorBrush x:Key="TextPrimaryBrush" Color="{StaticResource TextPrimaryColor}"/>
         <SolidColorBrush x:Key="TextSecondaryBrush" Color="{StaticResource TextSecondaryColor}"/>
-        <SolidColorBrush x:Key="SuccessBrush" Color="{StaticResource SuccessColor}"/>
-        <SolidColorBrush x:Key="WarningBrush" Color="{StaticResource WarningColor}"/>
-        <SolidColorBrush x:Key="DangerBrush" Color="{StaticResource DangerColor}"/>
+        <SolidColorBrush x:Key="WarningAmberBrush" Color="{StaticResource WarningAmberColor}"/>
+        <SolidColorBrush x:Key="DangerRedBrush" Color="{StaticResource DangerRedColor}"/>
 
-        <LinearGradientBrush x:Key="HeroAccentGradient" StartPoint="0,0" EndPoint="1,1">
-            <GradientStop Color="#00E5FF" Offset="0"/>
-            <GradientStop Color="#3B82F6" Offset="1"/>
-        </LinearGradientBrush>
+        <!-- Accessible keyboard focus visual -->
+        <Style x:Key="TealFocusVisual">
+            <Setter Property="Control.Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Border BorderBrush="{StaticResource AccentTealBrush}" BorderThickness="2" CornerRadius="8" Margin="-2"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
-        <Style x:Key="GlassCard" TargetType="Border">
-            <Setter Property="Background" Value="{StaticResource GlassSurfaceBrush}"/>
-            <Setter Property="BorderBrush" Value="{StaticResource GlassBorderBrush}"/>
+        <Style x:Key="ConsoleCard" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource SurfaceBrush}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="14"/>
+            <Setter Property="CornerRadius" Value="12"/>
             <Setter Property="Padding" Value="18"/>
             <Setter Property="Margin" Value="0,0,0,14"/>
+        </Style>
+
+        <Style x:Key="SidebarGroupLabel" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#687C8F"/>
+            <Setter Property="FontSize" Value="10"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="Margin" Value="14,14,10,4"/>
         </Style>
 
         <Style x:Key="NavButton" TargetType="Button">
@@ -48,21 +57,28 @@
             <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="HorizontalContentAlignment" Value="Left"/>
-            <Setter Property="Padding" Value="14,10"/>
-            <Setter Property="Margin" Value="6,2"/>
+            <Setter Property="Padding" Value="12,9"/>
+            <Setter Property="Margin" Value="8,2"/>
             <Setter Property="FontSize" Value="13"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontWeight" Value="Medium"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource TealFocusVisual}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="9" Padding="{TemplateBinding Padding}">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="Transparent" BorderThickness="3,0,0,0" CornerRadius="8" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#1B2845"/>
+                                <Setter TargetName="Bd" Property="Background" Value="#172330"/>
                                 <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
+                            </Trigger>
+                            <Trigger Property="Tag" Value="ACTIVE">
+                                <Setter TargetName="Bd" Property="Background" Value="#182735"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentTealBrush}"/>
+                                <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -71,17 +87,18 @@
         </Style>
 
         <Style x:Key="PrimaryButton" TargetType="Button">
-            <Setter Property="Background" Value="{StaticResource ElectricCyanBrush}"/>
-            <Setter Property="Foreground" Value="#060A14"/>
-            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="Background" Value="{StaticResource AccentTealBrush}"/>
+            <Setter Property="Foreground" Value="#0B1016"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="FontSize" Value="13"/>
-            <Setter Property="Padding" Value="16,9"/>
+            <Setter Property="Padding" Value="15,9"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource TealFocusVisual}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="9" Padding="{TemplateBinding Padding}">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -95,13 +112,13 @@
         </Style>
 
         <Style x:Key="SecondaryButton" TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
-            <Setter Property="Background" Value="#1E293B"/>
+            <Setter Property="Background" Value="{StaticResource SurfaceElevatedBrush}"/>
             <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
         </Style>
 
         <Style x:Key="DangerButton" TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
-            <Setter Property="Background" Value="{StaticResource DangerBrush}"/>
-            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Background" Value="{StaticResource DangerRedBrush}"/>
+            <Setter Property="Foreground" Value="#FFFFFF"/>
         </Style>
     </Application.Resources>
 </Application>

@@ -3,10 +3,13 @@ package com.jarvis.ecosystem.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -18,19 +21,24 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import com.jarvis.ecosystem.ai.HinglishCommandRouter
 import com.jarvis.ecosystem.location.PhoneLocationEngine
 import com.jarvis.ecosystem.model.*
 import com.jarvis.ecosystem.network.JarvisMeshClient
+import com.jarvis.ecosystem.pairing.PairingQrParser
+import com.jarvis.ecosystem.pairing.QrParseResult
+import com.jarvis.ecosystem.security.OtaReleaseManifest
+import com.jarvis.ecosystem.security.OtaVerifier
 import com.jarvis.ecosystem.security.SecureVault
 import com.jarvis.ecosystem.service.JarvisDeviceAdminReceiver
 import com.jarvis.ecosystem.service.JarvisNotificationListener
@@ -38,9 +46,18 @@ import com.jarvis.ecosystem.service.PhoneRingController
 import com.jarvis.ecosystem.ui.theme.*
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.io.File
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
-import kotlin.math.sin
+
+private enum class MainTab(val label: String) {
+    Home("Home"),
+    Control("Control"),
+    Files("Files"),
+    FindMy("Find My"),
+    More("More")
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -49,40 +66,55 @@ fun JarvisApp(
     meshClient: JarvisMeshClient,
     locationEngine: PhoneLocationEngine,
     onSpeak: (String) -> Unit,
-    onStartVoiceInput: ((String) -> Unit) -> Unit
+    onStartVoiceInput: ((Result<String>) -> Unit) -> Unit,
+    onVerifyLocalOwner: (String, (Boolean) -> Unit) -> Unit,
+    onRequestCameraPermission: ((Boolean) -> Unit) -> Unit,
+    onRunOnDeviceMicCalibration: ((Result<String>) -> Unit) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    var currentScreen by remember { mutableStateOf(JarvisScreen.AssistantHome) }
+    val initialPaired = remember { vault.loadPairedLaptop() }
+    var pairedLaptop by remember { mutableStateOf(initialPaired) }
+    var activeTab by remember { mutableStateOf(MainTab.Home) }
+    var activeSubScreen by remember { mutableStateOf<JarvisScreen?>(if (initialPaired == null) JarvisScreen.DevicePairing else null) }
+
     var connectionState by remember { mutableStateOf(meshClient.currentState) }
-    var lockdownActive by remember { mutableStateOf(false) }
-    var locationPaused by remember { mutableStateOf(false) }
-    var lostDeviceMode by remember { mutableStateOf(false) }
-    var pairedLaptop by remember { mutableStateOf(vault.loadPairedLaptop()) }
+    var lockdownActive by remember { mutableStateOf(vault.isLockdownActive()) }
+    var locationPaused by remember { mutableStateOf(vault.isLocationSharingPaused()) }
+    var lostDeviceMode by remember { mutableStateOf(vault.isLostDeviceModeActive()) }
+    var speakResponses by remember { mutableStateOf(vault.isSpeakResponsesEnabled()) }
+    var lastConnectedUtc by remember { mutableStateOf(vault.getLastConnectedUtc()) }
+
     var phoneLocation by remember { mutableStateOf<DeviceLocationReport?>(null) }
     var laptopLocation by remember { mutableStateOf<DeviceLocationReport?>(null) }
+    var locationSyncFeedback by remember { mutableStateOf("") }
+
     var commandInput by remember { mutableStateOf("") }
+    var commandStatusLabel by remember { mutableStateOf("READY") }
     var transcript by remember {
         mutableStateOf(
-            listOf("JARVIS: Online on ${vault.localIdentity.deviceName}. Real AI Agent ready (English / Hindi / Hinglish). Zero fake responses.")
+            listOf(
+                if (vault.isLockdownActive())
+                    "SECURITY: Persisted Emergency Lockdown is active. Remote access is blocked until OS owner verification."
+                else
+                    "JARVIS: Ready on ${vault.localIdentity.deviceName}. English, Hindi & Hinglish commands supported."
+            )
         )
     }
     var activityLogs by remember { mutableStateOf(listOf<ActivityLogItem>()) }
     var pendingConfirmation by remember { mutableStateOf<Pair<CommandRequest, String>?>(null) }
+    var confirmDeleteDialog by remember { mutableStateOf<String?>(null) } // "location" or "memory"
 
-    // Pairing & VPN state
-    var pairLanIp by remember { mutableStateOf(pairedLaptop?.lanEndpoint ?: "192.168.1.22") }
+    // Pairing state (empty IP field by default — no hardcoded address!)
+    var pairLanIp by remember { mutableStateOf(pairedLaptop?.lanEndpoint ?: "") }
     var pairVpnIp by remember { mutableStateOf(pairedLaptop?.vpnEndpoint ?: "") }
     var pairCode by remember { mutableStateOf("") }
-    var pairStatus by remember { mutableStateOf("Enter your laptop's LAN/Tailscale IP and 6-digit one-time pairing code.") }
+    var pairStatus by remember { mutableStateOf("Scan the QR code shown in Windows J.A.R.V.I.S. or enter your laptop IP and 6-digit code.") }
+    var isPairingBusy by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
 
-    // Voice, AI, File Explorer & Agent Launcher state
-    var wakeWord by remember { mutableStateOf("Hey Jarvis") }
-    var voiceProfileEnrolled by remember { mutableStateOf(false) }
-    var preferLocalAi by remember { mutableStateOf(true) }
-    var allowCloudFallback by remember { mutableStateOf(false) }
-    var memories by remember { mutableStateOf(vault.loadMemories()) }
+    // Files & Agent state
     var offlineFileIndex by remember { mutableStateOf(vault.loadOfflineFileIndex()) }
     var pendingFileRequests by remember { mutableStateOf(vault.loadPendingFileRequests()) }
     var fileSearchQuery by remember { mutableStateOf("") }
@@ -90,31 +122,60 @@ fun JarvisApp(
     var fileTransferStatus by remember { mutableStateOf("") }
     var chatGptPromptInput by remember { mutableStateOf("") }
     var webSearchInput by remember { mutableStateOf("") }
-    var otaStatus by remember { mutableStateOf("Installed: v1.5.0 • Private OTA Ready") }
-    var availableOta by remember { mutableStateOf<JarvisMeshClient.OtaReleaseInfo?>(null) }
-    val currentAppVersionCode = 10500
+    var memories by remember { mutableStateOf(vault.loadMemories()) }
+    var voiceCalibration by remember { mutableStateOf(vault.getVoiceCalibrationSummary()) }
+    var voiceStatus by remember { mutableStateOf("") }
+
+    // Verified OTA updater state (reads actual installed version from PackageManager)
+    val (installedVersionCode, installedVersionName) = remember { OtaVerifier.getInstalledVersion(context) }
+    var otaStatus by remember { mutableStateOf("Installed v$installedVersionName ($installedVersionCode)") }
+    var availableOta by remember { mutableStateOf<OtaReleaseManifest?>(null) }
+    var otaProgress by remember { mutableStateOf<Int?>(null) }
+    var otaNeedsInstallPerm by remember { mutableStateOf(false) }
+
+    val animationsEnabled = remember {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
+        }.getOrDefault(true)
+    }
+
+    LaunchedEffect(Unit) {
+        meshClient.onOfflineFileIndexUpdated = { snap -> offlineFileIndex = snap }
+        meshClient.onConnectionStateChanged = { st ->
+            connectionState = st
+            if (st == ConnectionState.ConnectedLocally || st == ConnectionState.ConnectedRemotely) {
+                lastConnectedUtc = vault.getLastConnectedUtc()
+            }
+        }
+        meshClient.runAutoReconnectLoop()
+    }
 
     LaunchedEffect(connectionState) {
-        if (connectionState == ConnectionState.ConnectedLocally || connectionState == ConnectionState.ConnectedRemotely) {
-            meshClient.checkOtaUpdate().onSuccess { info ->
-                if (info.versionCode > currentAppVersionCode) {
-                    availableOta = info
-                    otaStatus = "New update v${info.versionName} available from your laptop!"
+        if (!lockdownActive && (connectionState == ConnectionState.ConnectedLocally || connectionState == ConnectionState.ConnectedRemotely)) {
+            meshClient.checkOtaUpdate().onSuccess { manifest ->
+                if (OtaVerifier.isUpdateNewer(manifest.versionCode, installedVersionCode)) {
+                    availableOta = manifest
+                    otaStatus = "Signed update v${manifest.versionName} available from ${pairedLaptop?.deviceName ?: "laptop"}."
                 } else {
-                    otaStatus = "Up to date (v1.5.0) • Laptop latest: v${info.versionName}"
+                    availableOta = null
+                    otaStatus = "Up to date (v$installedVersionName)."
                 }
             }
         }
     }
 
-    LaunchedEffect(Unit) {
-        meshClient.onOfflineFileIndexUpdated = { snap -> offlineFileIndex = snap }
-        meshClient.onConnectionStateChanged = { st -> connectionState = st }
-        meshClient.runAutoReconnectLoop { lockdownActive }
+    fun logEvent(action: String, allowed: Boolean, summary: String) {
+        activityLogs = listOf(ActivityLogItem(Instant.now().toString().take(19), vault.localIdentity.deviceName, action, allowed, summary)) + activityLogs.take(49)
     }
 
-    fun logEvent(action: String, allowed: Boolean, summary: String) {
-        activityLogs = listOf(ActivityLogItem(Instant.now().toString(), vault.localIdentity.deviceName, action, allowed, summary)) + activityLogs.take(49)
+    fun triggerLockdown(reason: String) {
+        meshClient.triggerLockdown(reason)
+        lockdownActive = true
+        connectionState = ConnectionState.AccessDenied
+        val msg = "EMERGENCY LOCKDOWN persisted: active remote sessions revoked, reconnect & pairing blocked until OS owner verification. Local features remain available."
+        transcript = transcript + "SECURITY: $msg"
+        logEvent("security.lockdown", true, msg)
+        onSpeak("Emergency lockdown active.")
     }
 
     fun executeNaturalCommand(raw: String) {
@@ -123,19 +184,14 @@ fun JarvisApp(
         val intent = HinglishCommandRouter.route(raw)
 
         if (intent.isEmergencyLockdown) {
-            lockdownActive = true
-            meshClient.disconnect()
-            connectionState = ConnectionState.Offline
-            val msg = "EMERGENCY LOCKDOWN: Active remote sessions revoked, cross-device commands paused. Local mode preserved."
-            transcript = transcript + "JARVIS: $msg"
-            logEvent("security.lockdown", true, msg)
-            onSpeak(msg)
+            triggerLockdown("Voice/command lockdown")
             return
         }
 
         if (intent.target == TargetDevice.Android && intent.action == "system.battery") {
             val (pct, charging) = locationEngine.getBatteryInfo()
-            val msg = "OnePlus 13 battery is ${pct ?: "?"}% (${if (charging == true) "Charging" else "On Battery"})."
+            val msg = "[CONFIRMED] Phone battery: ${pct ?: "?"}% (${if (charging == true) "Charging" else "Battery"})."
+            commandStatusLabel = "CONFIRMED"
             transcript = transcript + "JARVIS: $msg"
             logEvent("system.battery", true, msg)
             onSpeak(msg)
@@ -145,7 +201,8 @@ fun JarvisApp(
         if (intent.target == TargetDevice.Android && intent.action == "location.get") {
             val loc = locationEngine.captureCurrentLocation()
             phoneLocation = loc
-            val msg = "Phone location (${loc.status}): ${loc.latitude ?: "N/A"}, ${loc.longitude ?: "N/A"}."
+            val msg = "[CONFIRMED] Phone location (${loc.status}): ${loc.latitude ?: "N/A"}, ${loc.longitude ?: "N/A"}."
+            commandStatusLabel = "CONFIRMED"
             transcript = transcript + "JARVIS: $msg"
             logEvent("location.get", true, msg)
             onSpeak(msg)
@@ -169,51 +226,68 @@ fun JarvisApp(
             val msg = if (launch != null) {
                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 runCatching { context.startActivity(launch) }
-                "Opened $alias on OnePlus 13."
+                "[CONFIRMED] Opened $alias on phone."
             } else {
-                "$alias is not installed on this phone."
+                "[FAILED] $alias is not installed on this phone."
             }
+            commandStatusLabel = if (launch != null) "CONFIRMED" else "FAILED"
             transcript = transcript + "JARVIS: $msg"
             logEvent("app.open", launch != null, msg)
             onSpeak(msg)
             return
         }
 
+        if (lockdownActive) {
+            commandStatusLabel = "BLOCKED (LOCKDOWN)"
+            val msg = "[BLOCKED] Emergency Lockdown is active. Verify owner identity in Security Centre to restore remote commands."
+            transcript = transcript + "JARVIS: $msg"
+            logEvent(intent.action, false, msg)
+            return
+        }
+
+        commandStatusLabel = "SENT → AWAITING LAPTOP"
         scope.launch {
             val req = CommandRequest(UUID.randomUUID().toString(), intent.action, intent.parameters)
             val result = meshClient.sendCommand(req)
             result.onSuccess { res ->
                 if (res.requiresConfirmation && res.confirmationToken != null) {
+                    commandStatusLabel = "CONFIRMATION REQUIRED"
                     pendingConfirmation = Pair(req, res.confirmationToken)
                     transcript = transcript + "JARVIS: Confirmation required for sensitive action '${intent.action}'."
                 } else {
-                    transcript = transcript + "JARVIS: ${res.message}"
+                    commandStatusLabel = if (res.success) "CONFIRMED EXECUTED" else "FAILED"
+                    val prefix = if (res.success) "[CONFIRMED]" else "[FAILED]"
+                    transcript = transcript + "JARVIS: $prefix ${res.message}"
                     logEvent(intent.action, res.success, res.message)
                     onSpeak(res.message)
                 }
             }.onFailure { err ->
-                val msg = "Laptop unreachable (${err.message}). Connect via Home Wi-Fi or Tailscale VPN."
+                commandStatusLabel = "OFFLINE / FAILED"
+                val msg = "[OFFLINE] Laptop did not confirm execution (${err.message})."
                 transcript = transcript + "JARVIS: $msg"
                 logEvent(intent.action, false, msg)
             }
         }
     }
 
+    // Category D Confirmation Dialog
     pendingConfirmation?.let { (req, token) ->
         AlertDialog(
             onDismissRequest = { pendingConfirmation = null },
-            containerColor = GlassSurface,
-            title = { Text("Confirm Sensitive Action (Category D)", color = ElectricCyan, fontWeight = FontWeight.Bold) },
+            containerColor = CharcoalSurface,
+            title = { Text("Confirm Sensitive Action", color = WarningAmber, fontWeight = FontWeight.Bold) },
             text = { Text("Approve executing '${req.action}' on your Windows laptop?", color = TextPrimary) },
             confirmButton = {
                 Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = JarvisDanger),
+                    colors = ButtonDefaults.buttonColors(containerColor = DangerRed),
                     onClick = {
                         pendingConfirmation = null
+                        commandStatusLabel = "SENT CONFIRMED"
                         scope.launch {
                             val confirmed = req.copy(userConfirmed = true, confirmationToken = token)
                             meshClient.sendCommand(confirmed).onSuccess { r ->
-                                transcript = transcript + "JARVIS: ${r.message}"
+                                commandStatusLabel = if (r.success) "CONFIRMED EXECUTED" else "FAILED"
+                                transcript = transcript + "JARVIS: [${if (r.success) "CONFIRMED" else "FAILED"}] ${r.message}"
                                 logEvent(req.action, r.success, r.message)
                             }
                         }
@@ -226,189 +300,645 @@ fun JarvisApp(
         )
     }
 
+    // Privacy Deletion Confirmation Dialog
+    confirmDeleteDialog?.let { kind ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteDialog = null },
+            containerColor = CharcoalSurface,
+            title = { Text(if (kind == "location") "Delete Location History?" else "Delete Local Memory?", color = DangerRed, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    if (kind == "location") "This permanently deletes all cached location records on this phone."
+                    else "This permanently deletes all encrypted local memory entries.",
+                    color = TextPrimary
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = DangerRed),
+                    onClick = {
+                        if (kind == "location") {
+                            vault.clearLocationHistory()
+                            phoneLocation = null
+                            locationSyncFeedback = "Location history deleted."
+                        } else {
+                            vault.clearAllMemories()
+                            memories = emptyMap()
+                        }
+                        confirmDeleteDialog = null
+                    }
+                ) { Text("Delete Permanently", color = Color.White) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteDialog = null }) { Text("Cancel", color = TextSecondary) }
+            }
+        )
+    }
+
+    val isFirstTimePairing = pairedLaptop == null && activeSubScreen == JarvisScreen.DevicePairing
+
     Scaffold(
-        containerColor = MidnightNavy,
+        containerColor = CanvasBlack,
+        modifier = Modifier.imePadding(),
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = GraphiteBlack),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = CharcoalSurface),
+                navigationIcon = {
+                    if (activeSubScreen != null && !isFirstTimePairing) {
+                        TextButton(onClick = { activeSubScreen = null; showQrScanner = false }) {
+                            Text("← Back", color = AccentTeal, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                },
                 title = {
                     Column {
-                        Text("J.A.R.V.I.S.", color = ElectricCyan, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                         Text(
-                            text = if (lockdownActive) "● LOCKDOWN ACTIVE" else "● $connectionState • ${currentScreen.title}",
-                            color = when {
-                                lockdownActive -> JarvisDanger
-                                connectionState == ConnectionState.ConnectedLocally || connectionState == ConnectionState.ConnectedRemotely -> JarvisSuccess
-                                else -> JarvisWarning
+                            text = activeSubScreen?.title ?: "J.A.R.V.I.S.",
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = when {
+                                lockdownActive -> "LOCKDOWN • REMOTE BLOCKED"
+                                pairedLaptop == null -> "UNPAIRED • SETUP REQUIRED"
+                                connectionState == ConnectionState.ConnectedLocally -> "LAN ACTIVE • ${pairedLaptop?.deviceName}"
+                                connectionState == ConnectionState.ConnectedRemotely -> "TAILSCALE • ${pairedLaptop?.deviceName}"
+                                else -> "${connectionState.name.uppercase()} • ${pairedLaptop?.deviceName}"
                             },
-                            fontSize = 11.sp
+                            color = when {
+                                lockdownActive -> DangerRed
+                                connectionState == ConnectionState.ConnectedLocally || connectionState == ConnectionState.ConnectedRemotely -> AccentTeal
+                                else -> WarningAmber
+                            },
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
                 actions = {
-                    TextButton(onClick = {
-                        lockdownActive = true
-                        meshClient.disconnect()
-                        connectionState = ConnectionState.Offline
-                        logEvent("security.lockdown", true, "Owner triggered Lockdown from top bar")
-                    }) {
-                        Text("LOCKDOWN", color = JarvisDanger, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    if (!isFirstTimePairing) {
+                        TextButton(onClick = { triggerLockdown("Top bar emergency button") }) {
+                            Text("LOCKDOWN", color = DangerRed, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        }
                     }
                 }
             )
         },
         bottomBar = {
-            NavigationBar(containerColor = GraphiteBlack, contentColor = TextPrimary) {
-                val navTabs = listOf(
-                    Triple("Home", JarvisScreen.AssistantHome, currentScreen == JarvisScreen.AssistantHome || currentScreen == JarvisScreen.LiveVoice),
-                    Triple("Control", JarvisScreen.LaptopControl, currentScreen == JarvisScreen.LaptopControl || currentScreen == JarvisScreen.PhoneControl),
-                    Triple("Files", JarvisScreen.FileSharing, currentScreen == JarvisScreen.FileSharing),
-                    Triple("Find My", JarvisScreen.FindMyDevices, currentScreen == JarvisScreen.FindMyDevices || currentScreen == JarvisScreen.LocationMap),
-                    Triple("More", JarvisScreen.ConnectionSettings, currentScreen !in setOf(JarvisScreen.AssistantHome, JarvisScreen.LiveVoice, JarvisScreen.LaptopControl, JarvisScreen.PhoneControl, JarvisScreen.FileSharing, JarvisScreen.FindMyDevices, JarvisScreen.LocationMap))
-                )
-                navTabs.forEach { (label, targetScreen, isSel) ->
-                    NavigationBarItem(
-                        selected = isSel,
-                        onClick = { currentScreen = targetScreen },
-                        icon = {
-                            Box(
-                                modifier = Modifier
-                                    .size(if (isSel) 10.dp else 7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isSel) ElectricCyan else TextSecondary)
+            if (!isFirstTimePairing) {
+                NavigationBar(containerColor = CharcoalSurface, contentColor = TextPrimary) {
+                    MainTab.entries.forEach { tab ->
+                        val selected = activeSubScreen == null && activeTab == tab
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = {
+                                activeSubScreen = null
+                                showQrScanner = false
+                                activeTab = tab
+                            },
+                            icon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (selected) 9.dp else 6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (selected) AccentTeal else TextSecondary)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    tab.label,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = AccentTeal,
+                                selectedTextColor = AccentTeal,
+                                unselectedTextColor = TextSecondary,
+                                indicatorColor = ElevatedSurface
                             )
-                        },
-                        label = { Text(label, fontSize = 11.sp, fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = ElectricCyan,
-                            selectedTextColor = ElectricCyan,
-                            unselectedTextColor = TextSecondary,
-                            indicatorColor = GlassSurface
                         )
-                    )
+                    }
                 }
             }
         }
     ) { padding ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .background(Brush.verticalGradient(listOf(MidnightNavy, GraphiteBlack)))
+                .padding(horizontal = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)
         ) {
-            LazyRow(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                items(JarvisScreen.entries) { screen ->
-                    val selected = screen == currentScreen
-                    FilterChip(
-                        selected = selected,
-                        onClick = { currentScreen = screen },
-                        label = { Text(screen.title, fontSize = 11.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = ElectricCyan,
-                            selectedLabelColor = MidnightNavy,
-                            containerColor = GlassSurface,
-                            labelColor = TextSecondary
-                        )
-                    )
-                }
-            }
+            // SUB-SCREENS (First-Time Pairing or More sub-routes)
+            if (activeSubScreen != null) {
+                when (activeSubScreen) {
+                    JarvisScreen.DevicePairing -> item {
+                        ConsoleCard("Pair with Windows J.A.R.V.I.S.") {
+                            Text(pairStatus, color = TextSecondary, fontSize = 12.sp)
+                            Spacer(Modifier.height(10.dp))
 
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(bottom = 24.dp)
-            ) {
-                when (currentScreen) {
-                    JarvisScreen.Welcome -> item {
-                        GlassCard("Welcome to Project J.A.R.V.I.S.") {
-                            Text("Private, root-free personal AI operating ecosystem connecting your OnePlus 13 and Windows laptop.", color = TextSecondary)
-                            Spacer(Modifier.height(10.dp))
-                            Text("Device ID: ${vault.localIdentity.deviceId}\nModel: ${vault.localIdentity.deviceName}", color = ElectricCyan, fontSize = 12.sp)
-                            Spacer(Modifier.height(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { currentScreen = JarvisScreen.DevicePairing }) { Text("Pair Laptop") }
-                                OutlinedButton(onClick = { currentScreen = JarvisScreen.LaptopControl }) { Text("Open Control Hub") }
+                            if (showQrScanner) {
+                                QrScannerView(
+                                    onQrScanned = { rawQr ->
+                                        showQrScanner = false
+                                        when (val parsed = PairingQrParser.parse(rawQr)) {
+                                            is QrParseResult.Invalid -> {
+                                                pairStatus = parsed.reason
+                                            }
+                                            is QrParseResult.Expired -> {
+                                                pairStatus = "QR code expired (${parsed.offer.expiresAtUtc}). Click 'Generate Fresh Pairing QR & Code' on Windows."
+                                            }
+                                            is QrParseResult.Valid -> {
+                                                val offer = parsed.offer
+                                                pairLanIp = offer.lanEndpoint ?: ""
+                                                pairVpnIp = offer.vpnEndpoint ?: ""
+                                                pairCode = offer.oneTimeCode
+                                                val targetHost = offer.lanEndpoint ?: offer.vpnEndpoint ?: ""
+                                                isPairingBusy = true
+                                                pairStatus = "QR verified! Approval pending on ${offer.deviceName} — click Yes on your laptop..."
+                                                scope.launch {
+                                                    meshClient.pairWithLaptop(targetHost, offer.port, offer.oneTimeCode, offer.vpnEndpoint, expectedQrOffer = offer)
+                                                        .onSuccess { paired ->
+                                                            pairedLaptop = paired
+                                                            isPairingBusy = false
+                                                            val st = meshClient.connectAndAuthenticate()
+                                                            connectionState = st
+                                                            pairStatus = "Connected ($st) to ${paired.deviceName}!"
+                                                            activeSubScreen = null
+                                                            activeTab = MainTab.Home
+                                                        }
+                                                        .onFailure { err ->
+                                                            isPairingBusy = false
+                                                            pairStatus = err.message ?: "Pairing failed."
+                                                        }
+                                                }
+                                            }
+                                        }
+                                    }
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedButton(onClick = { showQrScanner = false }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Close QR Scanner")
+                                }
+                            } else {
+                                Button(
+                                    onClick = {
+                                        onRequestCameraPermission { granted ->
+                                            if (granted) showQrScanner = true
+                                            else pairStatus = "Camera permission denied. Grant Camera permission or use manual IP + code below."
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    enabled = !isPairingBusy
+                                ) { Text("Scan Windows QR Code") }
+                            }
+
+                            Spacer(Modifier.height(14.dp))
+                            Text("Manual Fallback", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = pairLanIp,
+                                onValueChange = { pairLanIp = it },
+                                label = { Text("Laptop LAN IP (e.g. from Windows Pairing screen)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = pairVpnIp,
+                                onValueChange = { pairVpnIp = it },
+                                label = { Text("Tailscale IP (optional, 100.x.y.z)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = pairCode,
+                                onValueChange = { pairCode = it },
+                                label = { Text("6-Digit One-Time Code") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Button(
+                                enabled = !isPairingBusy,
+                                onClick = {
+                                    isPairingBusy = true
+                                    pairStatus = "Approval pending — click Yes on your Windows laptop..."
+                                    scope.launch {
+                                        meshClient.pairWithLaptop(pairLanIp.trim(), 8443, pairCode.trim(), pairVpnIp.trim().ifBlank { null })
+                                            .onSuccess { paired ->
+                                                pairedLaptop = paired
+                                                isPairingBusy = false
+                                                val st = meshClient.connectAndAuthenticate()
+                                                connectionState = st
+                                                pairStatus = "Paired & connected ($st) to ${paired.deviceName}!"
+                                                activeSubScreen = null
+                                                activeTab = MainTab.Home
+                                            }
+                                            .onFailure { err ->
+                                                isPairingBusy = false
+                                                pairStatus = err.message ?: "Pairing failed."
+                                            }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text(if (isPairingBusy) "Waiting for Laptop Approval..." else "Pair & Connect Manually") }
+
+                            if (isFirstTimePairing) {
+                                Spacer(Modifier.height(8.dp))
+                                TextButton(
+                                    onClick = { activeSubScreen = null; activeTab = MainTab.Home },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Continue in Local-Only Mode", color = TextSecondary) }
                             }
                         }
                     }
 
-                    JarvisScreen.DevicePairing -> item {
-                        GlassCard("Secure Device Pairing (QR / One-Time Code)") {
-                            Text(pairStatus, color = TextSecondary, fontSize = 12.sp)
-                            Spacer(Modifier.height(10.dp))
-                            OutlinedTextField(value = pairLanIp, onValueChange = { pairLanIp = it }, label = { Text("Laptop LAN IP") }, modifier = Modifier.fillMaxWidth())
-                            Spacer(Modifier.height(8.dp))
-                            OutlinedTextField(value = pairVpnIp, onValueChange = { pairVpnIp = it }, label = { Text("Tailscale / WireGuard IP (for travel)") }, modifier = Modifier.fillMaxWidth())
-                            Spacer(Modifier.height(8.dp))
-                            OutlinedTextField(value = pairCode, onValueChange = { pairCode = it }, label = { Text("6-Digit One-Time Code") }, modifier = Modifier.fillMaxWidth())
-                            Spacer(Modifier.height(12.dp))
-                            Button(onClick = {
-                                scope.launch {
-                                    pairStatus = "Requesting mutual approval on Windows laptop..."
-                                    meshClient.pairWithLaptop(pairLanIp.trim(), 8443, pairCode.trim(), pairVpnIp.trim().ifBlank { null })
-                                        .onSuccess {
-                                            pairedLaptop = it
-                                            pairStatus = "Paired permanently with ${it.deviceName} (${it.deviceId})!"
+                    JarvisScreen.ConnectionSettings, JarvisScreen.DeviceManagement -> item {
+                        ConsoleCard("Connection & Private OTA Updater") {
+                            val lap = pairedLaptop
+                            if (lap == null) {
+                                Text("No laptop paired yet.", color = WarningAmber)
+                                Spacer(Modifier.height(8.dp))
+                                Button(onClick = { activeSubScreen = JarvisScreen.DevicePairing }) { Text("Pair Laptop Now") }
+                            } else {
+                                Text(
+                                    "Laptop: ${lap.deviceName}\nID: ${lap.deviceId}\nLAN: ${lap.lanEndpoint ?: "None"}\nTailscale: ${lap.vpnEndpoint ?: "Not set"}\nState: $connectionState",
+                                    color = TextPrimary,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = pairVpnIp,
+                                    onValueChange = { pairVpnIp = it },
+                                    label = { Text("Laptop Tailscale IP (100.x.y.z)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Button(
+                                    enabled = !lockdownActive,
+                                    onClick = {
+                                        pairedLaptop = meshClient.updateVpnEndpoint(pairVpnIp)
+                                        meshClient.resumeAutoConnect()
+                                        scope.launch { connectionState = meshClient.connectAndAuthenticate() }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Save Tailscale IP & Reconnect") }
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        enabled = !lockdownActive,
+                                        onClick = {
                                             meshClient.resumeAutoConnect()
-                                            connectionState = meshClient.connectAndAuthenticate()
-                                        }
-                                        .onFailure { pairStatus = "Pairing failed: ${it.message}" }
+                                            scope.launch { connectionState = meshClient.connectAndAuthenticate() }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Reconnect") }
+                                    OutlinedButton(
+                                        onClick = { meshClient.disconnect(); connectionState = ConnectionState.Offline },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Pause") }
                                 }
-                            }) { Text("Pair & Authenticate") }
+                            }
+
+                            Spacer(Modifier.height(16.dp))
+                            Text("Private Signed OTA Updater", color = AccentTeal, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(otaStatus, color = TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp))
+                            otaProgress?.let { pct ->
+                                LinearProgressIndicator(progress = { pct / 100f }, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), color = AccentTeal)
+                            }
+                            if (otaNeedsInstallPerm) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        runCatching { context.startActivity(intent) }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                                ) { Text("Grant Install Unknown Apps Permission") }
+                            }
+                            Button(
+                                enabled = !lockdownActive && otaProgress == null,
+                                onClick = {
+                                    scope.launch {
+                                        otaNeedsInstallPerm = false
+                                        otaStatus = "Checking authenticated signed manifest..."
+                                        meshClient.checkOtaUpdate().onSuccess { manifest ->
+                                            if (!OtaVerifier.isUpdateNewer(manifest.versionCode, installedVersionCode)) {
+                                                otaStatus = "Up to date: installed v$installedVersionName ($installedVersionCode), laptop has v${manifest.versionName} (${manifest.versionCode})."
+                                                return@onSuccess
+                                            }
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+                                                otaNeedsInstallPerm = true
+                                                otaStatus = "Permission required: allow 'Install unknown apps' for J.A.R.V.I.S. first."
+                                                return@onSuccess
+                                            }
+                                            otaProgress = 0
+                                            otaStatus = "Streaming v${manifest.versionName} & verifying SHA-256..."
+                                            val otaDir = File(context.cacheDir, "ota")
+                                            meshClient.downloadVerifiedOtaApk(otaDir, manifest) { pct -> otaProgress = pct }
+                                                .onSuccess { apkFile ->
+                                                    otaProgress = null
+                                                    val verifyRes = OtaVerifier.verifyDownloadedApk(context, apkFile, manifest)
+                                                    if (verifyRes.isFailure) {
+                                                        apkFile.delete()
+                                                        otaStatus = "Verification failed: ${verifyRes.exceptionOrNull()?.message}"
+                                                        return@onSuccess
+                                                    }
+                                                    otaStatus = "Verified package, certificate, version & SHA-256! Launching installer..."
+                                                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+                                                    val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                                        setDataAndType(uri, "application/vnd.android.package-archive")
+                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    }
+                                                    runCatching { context.startActivity(installIntent) }
+                                                        .onFailure { otaStatus = "Installer launch failed: ${it.message}" }
+                                                }
+                                                .onFailure { err ->
+                                                    otaProgress = null
+                                                    otaStatus = err.message ?: "Download failed."
+                                                }
+                                        }.onFailure { err ->
+                                            otaStatus = err.message ?: "Update check failed."
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(if (availableOta != null) "Install Verified v${availableOta!!.versionName}" else "Check for Signed Update")
+                            }
                         }
                     }
 
                     JarvisScreen.VoiceEnrolment -> item {
-                        GlassCard("Voice Enrolment & Wake Word") {
-                            Text("Default wake word: \"$wakeWord\" (English, Hindi & Hinglish supported).", color = TextSecondary)
+                        ConsoleCard("Push-to-Talk & On-Device Mic Calibration") {
+                            Text(
+                                "J.A.R.V.I.S. uses Android Push-to-Talk speech recognition (English, Hindi & Hinglish). Always-on wake-word is intentionally disabled until a local offline wake-word model is added.",
+                                color = TextSecondary,
+                                fontSize = 12.sp
+                            )
                             Spacer(Modifier.height(10.dp))
-                            OutlinedTextField(value = wakeWord, onValueChange = { wakeWord = it }, label = { Text("Wake Word") }, modifier = Modifier.fillMaxWidth())
+                            Text(
+                                text = voiceCalibration ?: "No on-device mic calibration recorded.",
+                                color = if (voiceCalibration != null) AccentTeal else TextSecondary,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp
+                            )
+                            if (voiceStatus.isNotBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(voiceStatus, color = WarningAmber, fontSize = 12.sp)
+                            }
                             Spacer(Modifier.height(10.dp))
-                            Button(onClick = {
-                                voiceProfileEnrolled = true
-                                onSpeak("Voice profile enrolled for $wakeWord.")
-                            }) { Text(if (voiceProfileEnrolled) "Voice Profile Enrolled ✓" else "Enrol Voice Profile") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = {
+                                    voiceStatus = "Recording 1-second on-device mic check..."
+                                    onRunOnDeviceMicCalibration { res ->
+                                        res.onSuccess { summary ->
+                                            voiceCalibration = summary
+                                            voiceStatus = "Calibration complete (raw audio discarded immediately)."
+                                        }.onFailure { err ->
+                                            voiceStatus = err.message ?: "Calibration failed."
+                                        }
+                                    }
+                                }, modifier = Modifier.weight(1f)) { Text("Run 1s Mic Check") }
+                                if (voiceCalibration != null) {
+                                    OutlinedButton(onClick = {
+                                        vault.deleteVoiceCalibrationData()
+                                        voiceCalibration = null
+                                        voiceStatus = "On-device calibration data deleted."
+                                    }) { Text("Delete Data", color = DangerRed) }
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Switch(checked = speakResponses, onCheckedChange = {
+                                    speakResponses = it
+                                    vault.setSpeakResponsesEnabled(it)
+                                })
+                                Spacer(Modifier.width(10.dp))
+                                Text("Speak J.A.R.V.I.S. responses (Persisted)", color = TextPrimary, fontSize = 13.sp)
+                            }
                         }
                     }
 
-                    JarvisScreen.AssistantHome, JarvisScreen.LiveVoice -> {
+                    JarvisScreen.SecurityCentre -> item {
+                        ConsoleCard("Security Centre & Persisted Lockdown") {
+                            Text(
+                                if (lockdownActive)
+                                    "LOCKDOWN ACTIVE: Remote pairing, reconnect, commands, and updates are blocked across restarts. Local-only phone controls remain available."
+                                else
+                                    "Hardware-backed Android Keystore protects your device identity. Zero root, zero public ports.",
+                                color = if (lockdownActive) DangerRed else TextSecondary,
+                                fontSize = 12.sp
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            if (!lockdownActive) {
+                                Button(
+                                    colors = ButtonDefaults.buttonColors(containerColor = DangerRed),
+                                    onClick = { triggerLockdown("Owner triggered from Security Centre") },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Trigger Emergency Lockdown", color = Color.White) }
+                            } else {
+                                Button(
+                                    onClick = {
+                                        onVerifyLocalOwner("Verify your phone screen lock to restore J.A.R.V.I.S. remote access.") { verified ->
+                                            if (verified) {
+                                                meshClient.restoreAfterOwnerVerification()
+                                                lockdownActive = false
+                                                connectionState = ConnectionState.Offline
+                                                transcript = transcript + "SECURITY: Owner verified via OS credential prompt. Lockdown cleared — establishing fresh session..."
+                                                scope.launch { connectionState = meshClient.connectAndAuthenticate() }
+                                            } else {
+                                                transcript = transcript + "SECURITY: OS owner verification failed or cancelled. Lockdown remains active."
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Restore Access (Verify Screen Lock)") }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    vault.revokePairedLaptop()
+                                    meshClient.disconnect()
+                                    pairedLaptop = null
+                                    connectionState = ConnectionState.Offline
+                                    activeSubScreen = JarvisScreen.DevicePairing
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Revoke Paired Laptop Identity", color = DangerRed) }
+                        }
+                    }
+
+                    JarvisScreen.PrivacyDashboard -> item {
+                        ConsoleCard("Privacy & Data Controls") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Switch(checked = locationPaused, onCheckedChange = {
+                                    locationPaused = it
+                                    locationEngine.isLocationSharingPaused = it
+                                })
+                                Spacer(Modifier.width(10.dp))
+                                Text("Pause Phone Location Sharing (Persisted)", color = TextPrimary, fontSize = 13.sp)
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Button(
+                                colors = ButtonDefaults.buttonColors(containerColor = DangerRed),
+                                onClick = { confirmDeleteDialog = "location" },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Delete Location History...", color = Color.White) }
+                        }
+                    }
+
+                    JarvisScreen.PhoneControl -> item {
+                        ConsoleCard("Phone Local & Native Controls") {
+                            Button(onClick = { PhoneRingController.ringOnce(context) }, modifier = Modifier.fillMaxWidth()) { Text("Test Authorized Ringtone") }
+                            Spacer(Modifier.height(8.dp))
+                            Button(onClick = {
+                                val ok = JarvisDeviceAdminReceiver.lockPhoneIfAuthorized(context)
+                                logEvent("device.lock", ok, if (ok) "Locked phone via Device Admin" else "Enable J.A.R.V.I.S. Device Admin in Android Settings")
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Lock Phone (Root-Free Device Admin)") }
+                            Spacer(Modifier.height(12.dp))
+                            Text("Permitted Recent Notifications (OTPs filtered):", color = AccentTeal, fontSize = 12.sp)
+                            val notes = JarvisNotificationListener.recentSummaries
+                            if (notes.isEmpty()) Text("No permitted notifications captured (opt-in Notification Access required).", color = TextSecondary, fontSize = 12.sp)
+                            notes.take(5).forEach { Text("• $it", color = TextPrimary, fontSize = 12.sp) }
+                        }
+                    }
+
+                    JarvisScreen.MemoryManagement -> item {
+                        ConsoleCard("Encrypted Local Memory") {
+                            if (memories.isEmpty()) Text("No local memory entries stored.", color = TextSecondary)
+                            memories.forEach { (k, v) -> Text("• $k: $v", color = TextPrimary, fontSize = 12.sp) }
+                            Spacer(Modifier.height(10.dp))
+                            Button(
+                                colors = ButtonDefaults.buttonColors(containerColor = DangerRed),
+                                onClick = { confirmDeleteDialog = "memory" },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Delete All Memory...", color = Color.White) }
+                        }
+                    }
+
+                    JarvisScreen.AutomationRoutines -> item {
+                        ConsoleCard("Multi-Action Automation Routines") {
+                            Button(onClick = {
+                                executeNaturalCommand("open gmail")
+                                executeNaturalCommand("open whatsapp")
+                                executeNaturalCommand("open chatgpt")
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Work Mode (Gmail + WhatsApp + ChatGPT)") }
+                            Spacer(Modifier.height(8.dp))
+                            Button(onClick = { executeNaturalCommand("Jarvis, laptop lock kar do.") }, modifier = Modifier.fillMaxWidth()) {
+                                Text("Leaving Desk (Lock Windows Laptop)")
+                            }
+                        }
+                    }
+
+                    JarvisScreen.ActivityHistory -> item {
+                        ConsoleCard("Activity & Security Audit History") {
+                            if (activityLogs.isEmpty()) Text("No events recorded yet.", color = TextSecondary)
+                            activityLogs.forEach { item ->
+                                Text(
+                                    "[${item.timestamp.takeLast(8)}] [${if (item.allowed) "OK" else "DENY"}] ${item.action}: ${item.summary}",
+                                    color = if (item.allowed) TextPrimary else DangerRed,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.5.sp,
+                                    modifier = Modifier.padding(vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    else -> item {
+                        ConsoleCard("J.A.R.V.I.S. Local AI") {
+                            Text("Local-first Ollama runs on your paired Windows laptop. Responses never leave your devices by default.", color = TextSecondary, fontSize = 13.sp)
+                        }
+                    }
+                }
+            } else {
+                // 5 PRIMARY BOTTOM TABS: Home, Control, Files, Find My, More
+                when (activeTab) {
+                    MainTab.Home -> {
+                        // SIGNATURE CENTERPIECE: PHONE <-> LAPTOP DEVICE BRIDGE
                         item {
-                            GlassCard("JARVIS AI Agent Console") {
-                                AnimatedWaveform()
+                            DeviceBridgeCard(
+                                phoneName = vault.localIdentity.deviceName,
+                                phoneBattery = locationEngine.getBatteryInfo().first,
+                                laptop = pairedLaptop,
+                                connectionState = connectionState,
+                                lockdownActive = lockdownActive,
+                                lastConnectedUtc = lastConnectedUtc,
+                                animatePulse = animationsEnabled,
+                                onPairClick = { activeSubScreen = JarvisScreen.DevicePairing }
+                            )
+                        }
+
+                        // COMMAND COMPOSER & TRANSCRIPT
+                        item {
+                            ConsoleCard("Assistant Console") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Execution State", color = TextSecondary, fontSize = 11.sp)
+                                    Text(commandStatusLabel, color = AccentTeal, fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
                                 Spacer(Modifier.height(8.dp))
-                                transcript.takeLast(8).forEach { line ->
-                                    Text(line, color = if (line.startsWith("YOU:")) ElectricCyan else TextPrimary, fontSize = 13.sp, modifier = Modifier.padding(vertical = 3.dp))
+                                transcript.takeLast(6).forEach { line ->
+                                    Text(
+                                        line,
+                                        color = if (line.startsWith("YOU:")) AccentTeal else if (line.startsWith("SECURITY:")) DangerRed else TextPrimary,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.padding(vertical = 3.dp)
+                                    )
                                 }
                                 Spacer(Modifier.height(10.dp))
                                 OutlinedTextField(
                                     value = commandInput,
                                     onValueChange = { commandInput = it },
-                                    label = { Text("Speak or type (e.g. 'gmail open kro', 'chatgpt open krke ...')") },
+                                    label = { Text("Command (English / Hindi / Hinglish)") },
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                                Spacer(Modifier.height(10.dp))
+                                Spacer(Modifier.height(8.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(onClick = {
-                                        val cmd = commandInput
-                                        commandInput = ""
-                                        executeNaturalCommand(cmd)
-                                    }, modifier = Modifier.weight(1f)) { Text("Run Command") }
+                                    Button(
+                                        onClick = {
+                                            val cmd = commandInput
+                                            commandInput = ""
+                                            executeNaturalCommand(cmd)
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Send") }
                                     OutlinedButton(onClick = {
-                                        onStartVoiceInput { spoken -> executeNaturalCommand(spoken) }
-                                    }) { Text("Speak (Mic)") }
+                                        onStartVoiceInput { res ->
+                                            res.onSuccess { spoken -> executeNaturalCommand(spoken) }
+                                                .onFailure { err ->
+                                                    commandStatusLabel = "MIC / SPEECH ERROR"
+                                                    transcript = transcript + "JARVIS: [VOICE ERROR] ${err.message}"
+                                                }
+                                        }
+                                    }) { Text("Mic") }
                                 }
                             }
                         }
+
                         item {
-                            GlassCard("Instant Built-In Commands") {
+                            ConsoleCard("Quick Actions") {
                                 val quickRows = listOf(
-                                    listOf("Open WhatsApp" to "open whatsapp", "Open Gmail" to "open gmail"),
-                                    listOf("Open ChatGPT" to "open chatgpt", "Open YouTube" to "open youtube"),
-                                    listOf("Lock Laptop" to "Jarvis, laptop lock kar do", "Laptop Battery" to "Jarvis, laptop ki battery kitni hai?"),
-                                    listOf("Open Chrome" to "open chrome", "Latest PDF" to "Jarvis, Downloads folder mein latest PDF kholo")
+                                    listOf("WhatsApp" to "open whatsapp", "Gmail" to "open gmail"),
+                                    listOf("ChatGPT" to "open chatgpt", "Lock Laptop" to "Jarvis, laptop lock kar do"),
+                                    listOf("Laptop Battery" to "Jarvis, laptop ki battery kitni hai?", "Latest PDF" to "Jarvis, Downloads folder mein latest PDF kholo")
                                 )
                                 quickRows.forEach { row ->
                                     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -416,7 +946,7 @@ fun JarvisApp(
                                             OutlinedButton(
                                                 onClick = { executeNaturalCommand(cmd) },
                                                 modifier = Modifier.weight(1f)
-                                            ) { Text(label, fontSize = 12.sp, maxLines = 1) }
+                                            ) { Text(label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                                         }
                                     }
                                 }
@@ -424,15 +954,13 @@ fun JarvisApp(
                         }
                     }
 
-                    JarvisScreen.LaptopControl -> {
+                    MainTab.Control -> {
                         item {
-                            GlassCard("ChatGPT AI Agent Launcher (On Laptop)") {
-                                Text("Opens ChatGPT on your Windows laptop with your exact prompt pre-filled.", color = TextSecondary, fontSize = 12.sp)
-                                Spacer(Modifier.height(8.dp))
+                            ConsoleCard("ChatGPT Prompt Launcher (On Laptop)") {
                                 OutlinedTextField(
                                     value = chatGptPromptInput,
                                     onValueChange = { chatGptPromptInput = it },
-                                    label = { Text("What should JARVIS write in ChatGPT?") },
+                                    label = { Text("Prompt to pre-fill in ChatGPT") },
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Spacer(Modifier.height(8.dp))
@@ -443,16 +971,15 @@ fun JarvisApp(
                                         executeNaturalCommand(if (p.isBlank()) "open chatgpt" else "chatgpt open krke uske andr $p likh do")
                                     },
                                     modifier = Modifier.fillMaxWidth()
-                                ) { Text("Open ChatGPT & Write Prompt on Laptop") }
+                                ) { Text("Open ChatGPT on Laptop") }
                             }
                         }
-
                         item {
-                            GlassCard("Quick Web Search on Laptop") {
+                            ConsoleCard("Web Search on Laptop") {
                                 OutlinedTextField(
                                     value = webSearchInput,
                                     onValueChange = { webSearchInput = it },
-                                    label = { Text("Search Google on your laptop...") },
+                                    label = { Text("Search Google on laptop") },
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Spacer(Modifier.height(8.dp))
@@ -464,62 +991,57 @@ fun JarvisApp(
                                         }
                                     },
                                     modifier = Modifier.fillMaxWidth()
-                                ) { Text("Search on Laptop Browser") }
+                                ) { Text("Search") }
                             }
                         }
-
                         item {
-                            GlassCard("Built-In Apps & Web Shortcuts (Laptop)") {
+                            ConsoleCard("Apps & Web Shortcuts") {
                                 val appRows = listOf(
                                     listOf("WhatsApp" to "open whatsapp", "Gmail" to "open gmail", "ChatGPT" to "open chatgpt"),
                                     listOf("YouTube" to "open youtube", "Chrome" to "open chrome", "VS Code" to "open vscode"),
-                                    listOf("Notepad" to "open notepad", "Calculator" to "open calculator", "Explorer" to "open explorer"),
+                                    listOf("Notepad" to "open notepad", "Calc" to "open calculator", "Explorer" to "open explorer"),
                                     listOf("Spotify" to "open spotify", "GitHub" to "open github", "Drive" to "open drive")
                                 )
                                 appRows.forEach { row ->
-                                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         row.forEach { (label, cmd) ->
                                             OutlinedButton(
                                                 onClick = { executeNaturalCommand(cmd) },
                                                 modifier = Modifier.weight(1f),
-                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)
-                                            ) { Text(label, fontSize = 11.sp, maxLines = 1) }
+                                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp)
+                                            ) { Text(label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                                         }
                                     }
                                 }
                             }
                         }
-
                         item {
-                            GlassCard("System, Lock, Media & Power Controls") {
+                            ConsoleCard("System, Media & Power") {
                                 val sysRows = listOf(
                                     listOf("Lock Laptop" to "Jarvis, laptop lock kar do", "Unlock Info" to "laptop unlock krdo"),
                                     listOf("Battery" to "Jarvis, laptop ki battery kitni hai?", "Storage" to "laptop storage status"),
-                                    listOf("Play / Pause" to "pause music", "Next Track" to "next song"),
+                                    listOf("Play/Pause" to "pause music", "Next" to "next song"),
                                     listOf("Vol +" to "volume up", "Vol -" to "volume down"),
-                                    listOf("Mute" to "mute", "Downloads" to "open downloads"),
-                                    listOf("Latest PDF" to "Jarvis, Downloads folder mein latest PDF kholo", "Create Note" to "Jarvis, mere laptop par ek document create karo")
+                                    listOf("Mute" to "mute", "Downloads" to "open downloads")
                                 )
                                 sysRows.forEach { row ->
-                                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         row.forEach { (label, cmd) ->
-                                            Button(
-                                                onClick = { executeNaturalCommand(cmd) },
-                                                modifier = Modifier.weight(1f),
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
-                                            ) { Text(label, fontSize = 12.sp, maxLines = 1) }
+                                            Button(onClick = { executeNaturalCommand(cmd) }, modifier = Modifier.weight(1f)) {
+                                                Text(label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
                                         }
                                     }
                                 }
-                                Spacer(Modifier.height(8.dp))
+                                Spacer(Modifier.height(6.dp))
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
-                                        colors = ButtonDefaults.buttonColors(containerColor = JarvisDanger),
+                                        colors = ButtonDefaults.buttonColors(containerColor = DangerRed),
                                         onClick = { executeNaturalCommand("Jarvis, laptop restart kar do") },
                                         modifier = Modifier.weight(1f)
                                     ) { Text("Restart", color = Color.White, fontSize = 12.sp) }
                                     Button(
-                                        colors = ButtonDefaults.buttonColors(containerColor = JarvisDanger),
+                                        colors = ButtonDefaults.buttonColors(containerColor = DangerRed),
                                         onClick = { executeNaturalCommand("Jarvis, laptop shutdown kar do") },
                                         modifier = Modifier.weight(1f)
                                     ) { Text("Shutdown", color = Color.White, fontSize = 12.sp) }
@@ -528,192 +1050,31 @@ fun JarvisApp(
                         }
                     }
 
-                    JarvisScreen.DeviceManagement, JarvisScreen.ConnectionSettings -> item {
-                        GlassCard("Permanent Auto-Connect & Remote Travel (Tailscale VPN)") {
-                            val lap = pairedLaptop
-                            if (lap == null) {
-                                Text("No Windows laptop paired yet.", color = JarvisWarning)
-                            } else {
-                                Text(
-                                    "Laptop: ${lap.deviceName}\n" +
-                                        "ID: ${lap.deviceId}\n" +
-                                        "Home Wi-Fi LAN: ${lap.lanEndpoint ?: "N/A"}\n" +
-                                        "Remote Tailscale/VPN: ${lap.vpnEndpoint ?: "Not configured yet"}\n" +
-                                        "Live State: $connectionState (Auto-Reconnect ON)",
-                                    color = TextPrimary, fontSize = 13.sp
-                                )
-                                Spacer(Modifier.height(10.dp))
-                                OutlinedTextField(
-                                    value = pairVpnIp,
-                                    onValueChange = { pairVpnIp = it },
-                                    label = { Text("Laptop Tailscale IP (100.x.y.z for anywhere access)") },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                Button(onClick = {
-                                    pairedLaptop = meshClient.updateVpnEndpoint(pairVpnIp)
-                                    meshClient.resumeAutoConnect()
-                                    scope.launch { connectionState = meshClient.connectAndAuthenticate() }
-                                }) { Text("Save Remote VPN IP & Connect") }
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = {
-                                    meshClient.resumeAutoConnect()
-                                    scope.launch { connectionState = meshClient.connectAndAuthenticate() }
-                                }) { Text("Reconnect Now") }
-                                OutlinedButton(onClick = {
-                                    meshClient.disconnect()
-                                    connectionState = ConnectionState.Offline
-                                }) { Text("Pause Connection") }
-                            }
-                            Spacer(Modifier.height(14.dp))
-                            Text("Private One-Tap OTA Self-Updater (No USB / No Manual Copy)", color = ElectricCyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            Text(otaStatus, color = TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp))
-                            Button(onClick = {
-                                scope.launch {
-                                    otaStatus = "Checking laptop for latest signed APK..."
-                                    meshClient.checkOtaUpdate().onSuccess { info ->
-                                        otaStatus = "Downloading v${info.versionName} (${info.sizeBytes / (1024 * 1024)} MB) & verifying SHA-256..."
-                                        val otaDir = java.io.File(context.cacheDir, "ota")
-                                        meshClient.downloadVerifiedOtaApk(otaDir, info.sha256Hex, info.fileName)
-                                            .onSuccess { apkFile ->
-                                                otaStatus = "SHA-256 verified! Opening Android installer..."
-                                                val uri = androidx.core.content.FileProvider.getUriForFile(
-                                                    context,
-                                                    "${context.packageName}.fileprovider",
-                                                    apkFile
-                                                )
-                                                val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                                                    setDataAndType(uri, "application/vnd.android.package-archive")
-                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                }
-                                                runCatching { context.startActivity(installIntent) }
-                                            }
-                                            .onFailure { otaStatus = "Update failed: ${it.message}" }
-                                    }.onFailure { otaStatus = "OTA check failed: ${it.message}" }
-                                }
-                            }, modifier = Modifier.fillMaxWidth()) {
-                                Text(if (availableOta != null) "Install v${availableOta!!.versionName} Update Now" else "Check & Pull Latest Update from Laptop")
-                            }
-                        }
-                    }
-
-                    JarvisScreen.FindMyDevices, JarvisScreen.LocationMap -> {
+                    MainTab.Files -> {
                         item {
-                            GlassCard("OnePlus 13 (This Phone)") {
-                                val (pct, chg) = locationEngine.getBatteryInfo()
-                                val loc = phoneLocation
-                                Text(
-                                    "Status: Online • Battery: ${pct ?: "?"}% (${if (chg == true) "Charging" else "Battery"})\n" +
-                                        "Location: ${loc?.status ?: "Tap Locate Now"}\n" +
-                                        "Coords: ${loc?.latitude ?: "N/A"}, ${loc?.longitude ?: "N/A"} (±${loc?.accuracyMeters ?: "-"}m)",
-                                    color = TextPrimary, fontSize = 13.sp
-                                )
-                                Spacer(Modifier.height(10.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(onClick = {
-                                        val report = locationEngine.captureCurrentLocation()
-                                        phoneLocation = report
-                                        scope.launch { meshClient.pushLocationUpdate(report) }
-                                    }) { Text("Locate & Sync") }
-                                    OutlinedButton(onClick = { PhoneRingController.ringOnce(context) }) { Text("Ring") }
-                                    OutlinedButton(onClick = { openMap(context, loc) }) { Text("Open Map") }
-                                }
-                            }
-                        }
-                        item {
-                            GlassCard("Windows Laptop (${pairedLaptop?.deviceName ?: "Not Paired"})") {
-                                val loc = laptopLocation
-                                Text(
-                                    "Connection: $connectionState\n" +
-                                        "Location: ${loc?.status ?: "Tap Locate Laptop"}\n" +
-                                        "Coords: ${loc?.latitude ?: "N/A"}, ${loc?.longitude ?: "N/A"} (±${loc?.accuracyMeters ?: "-"}m)\n" +
-                                        "Note: ${loc?.note ?: "Uses Windows Location API; never fabricated."}",
-                                    color = TextPrimary, fontSize = 13.sp
-                                )
-                                Spacer(Modifier.height(10.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(onClick = {
-                                        scope.launch {
-                                            meshClient.sendCommand(CommandRequest(UUID.randomUUID().toString(), "location.get"))
-                                                .onSuccess { res ->
-                                                    res.dataJson?.let { raw ->
-                                                        val o = JSONObject(raw)
-                                                        laptopLocation = DeviceLocationReport(
-                                                            deviceId = o.optString("DeviceId"),
-                                                            deviceName = o.optString("DeviceName"),
-                                                            platform = "Windows",
-                                                            status = LocationStatus.entries.getOrElse(o.optInt("Status", 3)) { LocationStatus.Unavailable },
-                                                            latitude = if (o.isNull("Latitude")) null else o.optDouble("Latitude"),
-                                                            longitude = if (o.isNull("Longitude")) null else o.optDouble("Longitude"),
-                                                            accuracyMeters = if (o.isNull("AccuracyMeters")) null else o.optDouble("AccuracyMeters"),
-                                                            provider = o.optString("Provider"),
-                                                            timestampUtc = o.optString("TimestampUtc"),
-                                                            batteryPercent = if (o.isNull("BatteryPercent")) null else o.optInt("BatteryPercent"),
-                                                            isCharging = if (o.isNull("IsCharging")) null else o.optBoolean("IsCharging"),
-                                                            note = o.optString("Note")
-                                                        )
-                                                    }
-                                                }
-                                        }
-                                    }) { Text("Locate Laptop") }
-                                    OutlinedButton(onClick = { openMap(context, loc) }) { Text("Navigate") }
-                                    OutlinedButton(onClick = { executeNaturalCommand("Jarvis, laptop lock kar do") }) { Text("Lock") }
-                                }
-                            }
-                        }
-                        item {
-                            GlassCard("Lost Device Mode") {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Switch(checked = lostDeviceMode, onCheckedChange = { lostDeviceMode = it })
-                                    Spacer(Modifier.width(10.dp))
-                                    Text("Lost Device Mode (shows last seen, revokes remote sessions, no silent mic/camera)", color = TextSecondary, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
-
-                    JarvisScreen.PhoneControl -> item {
-                        GlassCard("OnePlus 13 Local & Native Controls") {
-                            Button(onClick = { PhoneRingController.ringOnce(context) }, modifier = Modifier.fillMaxWidth()) { Text("Test Authorized Ringtone") }
-                            Spacer(Modifier.height(8.dp))
-                            Button(onClick = {
-                                val ok = JarvisDeviceAdminReceiver.lockPhoneIfAuthorized(context)
-                                logEvent("device.lock", ok, if (ok) "Locked phone via Device Admin" else "Enable JARVIS Device Admin in Android Settings")
-                            }, modifier = Modifier.fillMaxWidth()) { Text("Lock Phone (Root-Free Device Admin)") }
-                            Spacer(Modifier.height(10.dp))
-                            Text("Permitted Recent Notifications (OTPs filtered):", color = ElectricCyan, fontSize = 12.sp)
-                            val notes = JarvisNotificationListener.recentSummaries
-                            if (notes.isEmpty()) Text("No permitted notifications captured (opt-in Notification Access required).", color = TextSecondary, fontSize = 12.sp)
-                            notes.take(5).forEach { Text("• $it", color = TextPrimary, fontSize = 12.sp) }
-                        }
-                    }
-
-                    JarvisScreen.FileSharing -> {
-                        item {
-                            GlassCard("Laptop File Explorer (Works Even When Laptop Is OFF)") {
+                            ConsoleCard("Laptop File Explorer (Offline-Capable)") {
                                 val snap = offlineFileIndex
                                 Text(
                                     text = if (snap != null) {
-                                        "Synced ${snap.files.size} allowlisted files from ${snap.deviceName}\nLast updated: ${snap.capturedAtUtc}\nStatus: ${if (connectionState == ConnectionState.ConnectedLocally || connectionState == ConnectionState.ConnectedRemotely) "Live Auto-Sync Active" else "Offline Cached Mode (Laptop Off/Asleep)"}"
+                                        "Synced ${snap.files.size} allowlisted files • ${snap.capturedAtUtc.take(19)}Z\n${if (connectionState == ConnectionState.ConnectedLocally || connectionState == ConnectionState.ConnectedRemotely) "LIVE AUTO-SYNC" else "OFFLINE CACHED INDEX"}"
                                     } else {
-                                        "No laptop file index cached yet. Tap 'Sync Index Now' while connected to browse all allowlisted laptop files."
+                                        "No laptop file index synced yet. Connect to your laptop and tap Sync."
                                     },
                                     color = TextSecondary,
-                                    fontSize = 12.sp
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.5.sp
                                 )
-                                Spacer(Modifier.height(10.dp))
+                                Spacer(Modifier.height(8.dp))
                                 OutlinedTextField(
                                     value = fileSearchQuery,
                                     onValueChange = { fileSearchQuery = it },
-                                    label = { Text("Search laptop files (works offline!)") },
+                                    label = { Text("Search laptop files") },
+                                    singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    val folders = listOf("all", "documents", "downloads", "desktop", "pictures", "notes")
-                                    items(folders) { folder ->
+                                    items(listOf("all", "documents", "downloads", "desktop", "pictures", "notes")) { folder ->
                                         FilterChip(
                                             selected = selectedFolderFilter == folder,
                                             onClick = { selectedFolderFilter = folder },
@@ -722,61 +1083,46 @@ fun JarvisApp(
                                     }
                                 }
                                 Spacer(Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(onClick = {
+                                Button(
+                                    enabled = !lockdownActive,
+                                    onClick = {
                                         scope.launch {
-                                            fileTransferStatus = "Syncing allowlisted folders from laptop..."
+                                            fileTransferStatus = "Syncing allowlisted folders..."
                                             meshClient.syncFileIndex()
-                                                .onSuccess {
-                                                    offlineFileIndex = it
-                                                    fileTransferStatus = "Synced ${it.files.size} files at ${it.capturedAtUtc}."
-                                                }
-                                                .onFailure { fileTransferStatus = "Laptop offline (${it.message}). Showing last cached index." }
+                                                .onSuccess { offlineFileIndex = it; fileTransferStatus = "Synced ${it.files.size} files." }
+                                                .onFailure { fileTransferStatus = "Sync failed: ${it.message}" }
                                         }
-                                    }) { Text("Sync Index Now") }
-                                    OutlinedButton(onClick = {
-                                        scope.launch {
-                                            val sample = "Encrypted note from OnePlus 13 at ${Instant.now()}".toByteArray()
-                                            meshClient.uploadEncryptedFile("OnePlus13_Note_${System.currentTimeMillis()}.txt", sample, "downloads")
-                                                .onSuccess { fileTransferStatus = "Uploaded encrypted file: $it" }
-                                                .onFailure { fileTransferStatus = "Upload failed (laptop offline): ${it.message}" }
-                                        }
-                                    }) { Text("Send Test File") }
-                                }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Sync Index Now") }
                                 if (fileTransferStatus.isNotBlank()) {
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(fileTransferStatus, color = ElectricCyan, fontSize = 12.sp)
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(fileTransferStatus, color = AccentTeal, fontSize = 12.sp)
                                 }
                             }
                         }
 
                         if (pendingFileRequests.isNotEmpty()) {
                             item {
-                                GlassCard("Queued File Requests (Auto-Fetch When Laptop Wakes)") {
+                                ConsoleCard("Queued for Laptop Wake (${pendingFileRequests.size})") {
                                     pendingFileRequests.forEach { req ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(req.fileName, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                                Text("${req.folderAlias}/${req.relativePath}", color = TextSecondary, fontSize = 11.sp)
+                                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(req.fileName, color = TextPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("${req.folderAlias}/${req.relativePath}", color = TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                                             }
                                             TextButton(onClick = {
                                                 vault.removePendingFileRequest(req.id)
                                                 pendingFileRequests = vault.loadPendingFileRequests()
-                                            }) { Text("Remove", color = JarvisDanger, fontSize = 11.sp) }
+                                            }) { Text("Remove", color = DangerRed, fontSize = 11.sp) }
                                         }
                                     }
-                                    Spacer(Modifier.height(6.dp))
                                     Button(onClick = {
                                         scope.launch {
                                             var done = 0
                                             for (req in pendingFileRequests) {
                                                 meshClient.downloadFileFromLaptop(req.folderAlias, req.relativePath).onSuccess { (name, bytes) ->
-                                                    val outFile = java.io.File(context.getExternalFilesDir(null), name)
-                                                    outFile.writeBytes(bytes)
+                                                    File(context.getExternalFilesDir(null), name).writeBytes(bytes)
                                                     vault.removePendingFileRequest(req.id)
                                                     done++
                                                 }
@@ -784,67 +1130,43 @@ fun JarvisApp(
                                             pendingFileRequests = vault.loadPendingFileRequests()
                                             fileTransferStatus = "Fulfilled $done queued file(s) with SHA-256 verification."
                                         }
-                                    }) { Text("Fulfill Queued Requests Now") }
+                                    }, modifier = Modifier.fillMaxWidth()) { Text("Fulfill Queued Requests") }
                                 }
                             }
                         }
 
                         val filteredFiles = (offlineFileIndex?.files ?: emptyList()).filter {
-                            (selectedFolderFilter == "all" || it.folderAlias.equals(selectedFolderFilter, ignoreCase = true)) &&
-                                (fileSearchQuery.isBlank() ||
-                                    it.fileName.contains(fileSearchQuery, ignoreCase = true) ||
-                                    it.folderAlias.contains(fileSearchQuery, ignoreCase = true))
-                        }.take(50)
+                            (selectedFolderFilter == "all" || it.folderAlias.equals(selectedFolderFilter, true)) &&
+                                (fileSearchQuery.isBlank() || it.fileName.contains(fileSearchQuery, true))
+                        }.take(40)
 
                         if (filteredFiles.isNotEmpty()) {
                             item {
-                                GlassCard("Laptop Files (${filteredFiles.size})") {
+                                ConsoleCard("Files (${filteredFiles.size})") {
+                                    val isOnline = !lockdownActive && (connectionState == ConnectionState.ConnectedLocally || connectionState == ConnectionState.ConnectedRemotely)
                                     filteredFiles.forEach { f ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(f.fileName, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                                Text("[${f.folderAlias}] • ${f.sizeBytes / 1024} KB • ${f.lastModifiedUtc.take(19)}", color = TextSecondary, fontSize = 11.sp)
-                                            }
-                                            val isOnline = connectionState == ConnectionState.ConnectedLocally || connectionState == ConnectionState.ConnectedRemotely
-                                            if (isOnline) {
-                                                TextButton(onClick = {
-                                                    scope.launch {
-                                                        meshClient.sendCommand(CommandRequest(UUID.randomUUID().toString(), "files.open", mapOf("folder" to f.folderAlias, "file" to f.relativePath)))
-                                                            .onSuccess { fileTransferStatus = it.message }
-                                                    }
-                                                }) { Text("Open", color = SubtleBlue, fontSize = 11.sp) }
+                                        Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(f.fileName, color = TextPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("[${f.folderAlias}] ${f.sizeBytes / 1024} KB • ${f.lastModifiedUtc.take(16)}", color = TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp)
                                             }
                                             TextButton(onClick = {
                                                 if (isOnline) {
                                                     scope.launch {
                                                         meshClient.downloadFileFromLaptop(f.folderAlias, f.relativePath)
                                                             .onSuccess { (name, bytes) ->
-                                                                val outFile = java.io.File(context.getExternalFilesDir(null), name)
-                                                                outFile.writeBytes(bytes)
-                                                                fileTransferStatus = "Downloaded '$name' (${bytes.size / 1024} KB, SHA-256 verified) to ${outFile.absolutePath}"
+                                                                val out = File(context.getExternalFilesDir(null), name)
+                                                                out.writeBytes(bytes)
+                                                                fileTransferStatus = "Downloaded '$name' (SHA-256 verified)."
                                                             }
                                                             .onFailure { fileTransferStatus = "Download failed: ${it.message}" }
                                                     }
                                                 } else {
-                                                    vault.addPendingFileRequest(
-                                                        PendingFileRequest(
-                                                            id = UUID.randomUUID().toString(),
-                                                            folderAlias = f.folderAlias,
-                                                            relativePath = f.relativePath,
-                                                            fileName = f.fileName,
-                                                            requestedAtUtc = Instant.now().toString()
-                                                        )
-                                                    )
+                                                    vault.addPendingFileRequest(PendingFileRequest(UUID.randomUUID().toString(), f.folderAlias, f.relativePath, f.fileName, Instant.now().toString()))
                                                     pendingFileRequests = vault.loadPendingFileRequests()
-                                                    fileTransferStatus = "Laptop is OFF — queued '${f.fileName}' to auto-fetch when laptop wakes."
+                                                    fileTransferStatus = "Queued '${f.fileName}' for laptop wake."
                                                 }
-                                            }) {
-                                                Text(if (isOnline) "Get" else "Queue", color = ElectricCyan, fontSize = 12.sp)
-                                            }
+                                            }) { Text(if (isOnline) "Get" else "Queue", color = AccentTeal, fontSize = 12.sp) }
                                         }
                                     }
                                 }
@@ -852,104 +1174,165 @@ fun JarvisApp(
                         }
                     }
 
-                    JarvisScreen.AiModelSettings -> item {
-                        GlassCard("Local-First AI Settings") {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Switch(checked = preferLocalAi, onCheckedChange = { preferLocalAi = it })
-                                Spacer(Modifier.width(10.dp))
-                                Text("Local-First Ollama on Paired Laptop (Default)", color = TextPrimary)
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Switch(checked = allowCloudFallback, onCheckedChange = { allowCloudFallback = it })
-                                Spacer(Modifier.width(10.dp))
-                                Text("Optional Cloud AI Fallback (Explicit Approval Required)", color = TextSecondary)
-                            }
-                        }
-                    }
-
-                    JarvisScreen.MemoryManagement -> item {
-                        GlassCard("Encrypted Local Memory") {
-                            if (memories.isEmpty()) Text("No local memory entries stored.", color = TextSecondary)
-                            memories.forEach { (k, v) -> Text("• $k: $v", color = TextPrimary, fontSize = 12.sp) }
-                            Spacer(Modifier.height(10.dp))
-                            Button(colors = ButtonDefaults.buttonColors(containerColor = JarvisDanger), onClick = {
-                                vault.clearAllMemories()
-                                memories = emptyMap()
-                            }) { Text("Delete All Memory", color = Color.White) }
-                        }
-                    }
-
-                    JarvisScreen.PrivacyDashboard -> item {
-                        GlassCard("Privacy Dashboard") {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Switch(checked = locationPaused, onCheckedChange = {
-                                    locationPaused = it
-                                    locationEngine.isLocationSharingPaused = it
-                                })
-                                Spacer(Modifier.width(10.dp))
-                                Text("Pause Phone Location Sharing", color = TextPrimary)
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Button(colors = ButtonDefaults.buttonColors(containerColor = JarvisDanger), onClick = {
-                                vault.clearLocationHistory()
-                                phoneLocation = null
-                            }) { Text("Delete Location History", color = Color.White) }
-                        }
-                    }
-
-                    JarvisScreen.SecurityCentre -> item {
-                        GlassCard("Security Centre (Android Keystore)") {
-                            Text("Keys protected by Android Keystore / EncryptedSharedPreferences. Zero root, zero public ports.", color = TextSecondary, fontSize = 12.sp)
-                            Spacer(Modifier.height(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(colors = ButtonDefaults.buttonColors(containerColor = JarvisDanger), onClick = {
-                                    lockdownActive = true
-                                    meshClient.disconnect()
-                                    connectionState = ConnectionState.Offline
-                                }) { Text("Emergency Lockdown", color = Color.White) }
-                                if (lockdownActive) {
-                                    Button(onClick = { lockdownActive = false }) { Text("Restore Access") }
+                    MainTab.FindMy -> {
+                        item {
+                            ConsoleCard("This Phone (${vault.localIdentity.deviceName})") {
+                                val (pct, chg) = locationEngine.getBatteryInfo()
+                                val loc = phoneLocation
+                                val isStale = loc != null && isTimestampStale(loc.timestampUtc)
+                                Text(
+                                    "Battery:  ${pct ?: "?"}% (${if (chg == true) "CHG" else "BAT"})\n" +
+                                        "Status:   ${loc?.status ?: (if (locationPaused) LocationStatus.Paused else "Tap Locate")}${if (isStale) " [STALE]" else ""}\n" +
+                                        "Coords:   ${loc?.latitude ?: "N/A"}, ${loc?.longitude ?: "N/A"}\n" +
+                                        "Updated:  ${loc?.timestampUtc?.take(19) ?: "--"}",
+                                    color = TextPrimary,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp
+                                )
+                                if (locationSyncFeedback.isNotBlank()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(locationSyncFeedback, color = WarningAmber, fontSize = 12.sp)
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = {
+                                        val report = locationEngine.captureCurrentLocation()
+                                        phoneLocation = report
+                                        if (report.status == LocationStatus.Paused) {
+                                            locationSyncFeedback = "Location sharing is paused. Resume in Privacy to share."
+                                        } else if (report.status == LocationStatus.PermissionDenied) {
+                                            locationSyncFeedback = "Location permission denied. Grant Location permission in Android Settings."
+                                        } else {
+                                            scope.launch {
+                                                meshClient.pushLocationUpdate(report)
+                                                    .onSuccess { locationSyncFeedback = "Location synced to laptop." }
+                                                    .onFailure { locationSyncFeedback = "Saved locally; sync failed (${it.message})." }
+                                            }
+                                        }
+                                    }, modifier = Modifier.weight(1f)) { Text("Locate & Sync") }
+                                    OutlinedButton(onClick = { openMap(context, loc) }) { Text("Map") }
+                                    OutlinedButton(onClick = { PhoneRingController.ringOnce(context) }) { Text("Ring") }
                                 }
                             }
-                            Spacer(Modifier.height(10.dp))
-                            OutlinedButton(onClick = {
-                                vault.revokePairedLaptop()
-                                meshClient.disconnect()
-                                pairedLaptop = null
-                                connectionState = ConnectionState.Offline
-                            }) { Text("Revoke Paired Laptop", color = JarvisDanger) }
                         }
-                    }
-
-                    JarvisScreen.AutomationRoutines -> item {
-                        GlassCard("Multi-Action Automation Routines") {
-                            Button(onClick = {
-                                executeNaturalCommand("open gmail")
-                                executeNaturalCommand("open whatsapp")
-                                executeNaturalCommand("open chatgpt")
-                            }, modifier = Modifier.fillMaxWidth()) {
-                                Text("Run 'Work Mode' (Gmail + WhatsApp + ChatGPT)")
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Button(onClick = {
-                                executeNaturalCommand("Jarvis, laptop lock kar do.")
-                            }, modifier = Modifier.fillMaxWidth()) {
-                                Text("Run 'Leaving Desk' (Lock Windows Laptop)")
-                            }
-                        }
-                    }
-
-                    JarvisScreen.ActivityHistory -> item {
-                        GlassCard("Activity & Security Audit History") {
-                            if (activityLogs.isEmpty()) Text("No events recorded yet.", color = TextSecondary)
-                            activityLogs.forEach { item ->
+                        item {
+                            ConsoleCard("Paired Laptop (${pairedLaptop?.deviceName ?: "Unpaired"})") {
+                                val loc = laptopLocation
+                                val isStale = loc != null && isTimestampStale(loc.timestampUtc)
                                 Text(
-                                    "[${if (item.allowed) "ALLOW" else "DENY"}] ${item.action}: ${item.summary}",
-                                    color = if (item.allowed) TextPrimary else JarvisDanger,
-                                    fontSize = 12.sp,
-                                    modifier = Modifier.padding(vertical = 3.dp)
+                                    "Link:     $connectionState\n" +
+                                        "Status:   ${loc?.status ?: "Tap Locate Laptop"}${if (isStale) " [STALE]" else ""}\n" +
+                                        "Coords:   ${loc?.latitude ?: "N/A"}, ${loc?.longitude ?: "N/A"}\n" +
+                                        "Updated:  ${loc?.timestampUtc?.take(19) ?: "--"}",
+                                    color = TextPrimary,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp
                                 )
+                                Spacer(Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        enabled = !lockdownActive,
+                                        onClick = {
+                                            scope.launch {
+                                                meshClient.sendCommand(CommandRequest(UUID.randomUUID().toString(), "location.get"))
+                                                    .onSuccess { res ->
+                                                        res.dataJson?.let { raw ->
+                                                            val o = JSONObject(raw)
+                                                            laptopLocation = DeviceLocationReport(
+                                                                deviceId = o.optString("DeviceId"),
+                                                                deviceName = o.optString("DeviceName"),
+                                                                platform = "Windows",
+                                                                status = LocationStatus.entries.getOrElse(o.optInt("Status", 3)) { LocationStatus.Unavailable },
+                                                                latitude = if (o.isNull("Latitude")) null else o.optDouble("Latitude"),
+                                                                longitude = if (o.isNull("Longitude")) null else o.optDouble("Longitude"),
+                                                                accuracyMeters = if (o.isNull("AccuracyMeters")) null else o.optDouble("AccuracyMeters"),
+                                                                provider = o.optString("Provider"),
+                                                                timestampUtc = o.optString("TimestampUtc"),
+                                                                batteryPercent = if (o.isNull("BatteryPercent")) null else o.optInt("BatteryPercent"),
+                                                                isCharging = if (o.isNull("IsCharging")) null else o.optBoolean("IsCharging"),
+                                                                note = o.optString("Note")
+                                                            )
+                                                        }
+                                                    }
+                                                    .onFailure { locationSyncFeedback = "Laptop locate failed: ${it.message}" }
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Locate Laptop") }
+                                    OutlinedButton(onClick = { openMap(context, loc) }) { Text("Map") }
+                                    OutlinedButton(onClick = { executeNaturalCommand("Jarvis, laptop lock kar do") }) { Text("Lock") }
+                                }
                             }
+                        }
+                        item {
+                            ConsoleCard("Lost Device Mode") {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Switch(checked = lostDeviceMode, onCheckedChange = { enabled ->
+                                        lostDeviceMode = enabled
+                                        vault.setLostDeviceModeActive(enabled)
+                                        if (enabled) {
+                                            meshClient.revokeRemoteSessionsForLostMode()
+                                            connectionState = ConnectionState.Offline
+                                            logEvent("security.lost_device_mode", true, "Revoked active remote sessions.")
+                                        }
+                                    })
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        if (lostDeviceMode)
+                                            "ACTIVE — Remote sessions revoked. You can still view the last known location & timestamp above, open the map, ring/lock locally, or delete history."
+                                        else
+                                            "Revokes active remote sessions while preserving last known location and timestamp.",
+                                        color = if (lostDeviceMode) WarningAmber else TextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    MainTab.More -> {
+                        item {
+                            MoreGroupCard(
+                                title = "Connectivity & Updates",
+                                items = listOf(
+                                    "Device Pairing (QR / Manual)" to JarvisScreen.DevicePairing,
+                                    "Connections, Tailscale & Signed OTA" to JarvisScreen.ConnectionSettings
+                                ),
+                                onSelect = { activeSubScreen = it }
+                            )
+                        }
+                        item {
+                            MoreGroupCard(
+                                title = "Voice & AI",
+                                items = listOf(
+                                    "Push-to-Talk & Mic Calibration" to JarvisScreen.VoiceEnrolment,
+                                    "Local AI Info" to JarvisScreen.AiModelSettings,
+                                    "Encrypted Local Memory" to JarvisScreen.MemoryManagement
+                                ),
+                                onSelect = { activeSubScreen = it }
+                            )
+                        }
+                        item {
+                            MoreGroupCard(
+                                title = "Privacy & Security",
+                                items = listOf(
+                                    "Security Centre & Lockdown" to JarvisScreen.SecurityCentre,
+                                    "Privacy & Location Pause" to JarvisScreen.PrivacyDashboard,
+                                    "Phone Local Controls & Notifications" to JarvisScreen.PhoneControl
+                                ),
+                                onSelect = { activeSubScreen = it }
+                            )
+                        }
+                        item {
+                            MoreGroupCard(
+                                title = "Automation & Logs",
+                                items = listOf(
+                                    "Multi-Action Routines" to JarvisScreen.AutomationRoutines,
+                                    "Activity & Security History" to JarvisScreen.ActivityHistory,
+                                    "About / Welcome" to JarvisScreen.Welcome
+                                ),
+                                onSelect = { activeSubScreen = it }
+                            )
                         }
                     }
                 }
@@ -959,43 +1342,159 @@ fun JarvisApp(
 }
 
 @Composable
-private fun GlassCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+private fun DeviceBridgeCard(
+    phoneName: String,
+    phoneBattery: Int?,
+    laptop: PairedLaptop?,
+    connectionState: ConnectionState,
+    lockdownActive: Boolean,
+    lastConnectedUtc: String?,
+    animatePulse: Boolean,
+    onPairClick: () -> Unit
+) {
+    val active = !lockdownActive && (connectionState == ConnectionState.ConnectedLocally || connectionState == ConnectionState.ConnectedRemotely)
+    val linkBadge = when {
+        lockdownActive -> "LOCKDOWN"
+        laptop == null -> "UNPAIRED"
+        connectionState == ConnectionState.ConnectedLocally -> "LAN ACTIVE"
+        connectionState == ConnectionState.ConnectedRemotely -> "TAILSCALE"
+        connectionState == ConnectionState.Connecting || connectionState == ConnectionState.Reconnecting -> "LINKING"
+        else -> "OFFLINE"
+    }
+    val linkColor = when {
+        lockdownActive -> DangerRed
+        active -> AccentTeal
+        laptop == null -> TextSecondary
+        else -> WarningAmber
+    }
+
+    val pulseProgress by if (active && animatePulse) {
+        rememberInfiniteTransition(label = "bridge").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1500, easing = LinearEasing)),
+            label = "pulse"
+        )
+    } else {
+        remember { mutableStateOf(0.5f) }
+    }
+
+    ConsoleCard("Device Bridge") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Phone Tile
+            Surface(
+                color = CanvasBlack,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, ConsoleBorder),
+                modifier = Modifier.weight(1f)
+            ) {
+                Column(Modifier.padding(10.dp)) {
+                    Text(phoneName, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("BAT ${phoneBattery ?: "--"}%", color = AccentTeal, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                    Text("THIS PHONE", color = TextSecondary, fontSize = 10.sp)
+                }
+            }
+
+            // Geometric Link Line + Subtle Pulse
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(74.dp)) {
+                Canvas(modifier = Modifier.fillMaxWidth().height(18.dp)) {
+                    val y = size.height / 2f
+                    drawLine(
+                        color = linkColor,
+                        start = Offset(6f, y),
+                        end = Offset(size.width - 6f, y),
+                        strokeWidth = if (active) 4f else 2.5f,
+                        pathEffect = if (active) null else PathEffect.dashPathEffect(floatArrayOf(8f, 6f))
+                    )
+                    drawCircle(color = linkColor, radius = 5f, center = Offset(6f, y))
+                    drawCircle(color = linkColor, radius = 5f, center = Offset(size.width - 6f, y))
+                    if (active && animatePulse) {
+                        val px = 10f + pulseProgress * (size.width - 20f)
+                        drawCircle(color = AccentTeal, radius = 6f, center = Offset(px, y))
+                    }
+                }
+                Text(linkBadge, color = linkColor, fontFamily = FontFamily.Monospace, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+
+            // Laptop Tile
+            Surface(
+                color = CanvasBlack,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, if (laptop == null) WarningAmber else ConsoleBorder),
+                modifier = Modifier.weight(1f).clickable(enabled = laptop == null) { onPairClick() }
+            ) {
+                Column(Modifier.padding(10.dp)) {
+                    Text(laptop?.deviceName ?: "Tap to Pair", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = laptop?.lanEndpoint ?: "UNPAIRED",
+                        color = if (laptop != null) TextSecondary else WarningAmber,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (lastConnectedUtc != null) "SEEN ${lastConnectedUtc.takeLast(8).take(5)}" else "WINDOWS",
+                        color = TextSecondary,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoreGroupCard(
+    title: String,
+    items: List<Pair<String, JarvisScreen>>,
+    onSelect: (JarvisScreen) -> Unit
+) {
+    ConsoleCard(title) {
+        items.forEachIndexed { idx, (label, screen) ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelect(screen) }
+                    .padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(label, color = TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Text("→", color = AccentTeal, fontSize = 14.sp)
+            }
+            if (idx < items.lastIndex) {
+                HorizontalDivider(color = ConsoleBorder, thickness = 0.7.dp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConsoleCard(title: String, content: @Composable ColumnScope.() -> Unit) {
     Surface(
-        color = GlassSurface,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, GlassBorder),
+        color = CharcoalSurface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, ConsoleBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(title, color = ElectricCyan, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Column(modifier = Modifier.padding(15.dp)) {
+            Text(title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
             Spacer(Modifier.height(10.dp))
             content()
         }
     }
 }
 
-@Composable
-private fun AnimatedWaveform() {
-    val infinite = rememberInfiniteTransition(label = "wave")
-    val phase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 6.283f,
-        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing)),
-        label = "phase"
-    )
-    Canvas(modifier = Modifier.fillMaxWidth().height(34.dp)) {
-        val bars = 24
-        val step = size.width / bars
-        for (i in 0 until bars) {
-            val h = 8f + ((sin(phase + i * 0.5f) + 1f) * 11f)
-            drawRoundRect(
-                color = ElectricCyan,
-                topLeft = Offset(i * step + 4f, (size.height - h) / 2f),
-                size = Size(5f, h),
-                cornerRadius = CornerRadius(3f, 3f)
-            )
-        }
-    }
+private fun isTimestampStale(isoUtc: String): Boolean {
+    return runCatching {
+        Duration.between(Instant.parse(isoUtc), Instant.now()).toMinutes() > 5
+    }.getOrDefault(false)
 }
 
 private fun openMap(context: Context, loc: DeviceLocationReport?) {

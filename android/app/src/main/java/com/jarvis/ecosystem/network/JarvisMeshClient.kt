@@ -1,7 +1,11 @@
 package com.jarvis.ecosystem.network
 
 import com.jarvis.ecosystem.model.*
+import com.jarvis.ecosystem.pairing.PairingQrParser
+import com.jarvis.ecosystem.pairing.ParsedPairingOffer
 import com.jarvis.ecosystem.security.JarvisCryptoEngine
+import com.jarvis.ecosystem.security.OtaReleaseManifest
+import com.jarvis.ecosystem.security.OtaVerifier
 import com.jarvis.ecosystem.security.SecureVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -9,28 +13,31 @@ import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.time.Instant
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
- * Cross-device encrypted mesh client for Android (OnePlus 13).
- * Connects over local LAN Wi-Fi OR remotely via WireGuard/Tailscale private VPN.
- * Implements mutual authentication, ECDH+AES-256-GCM envelopes, exponential backoff,
- * and SHA-256 verified chunked file transfer.
+ * Cross-device encrypted mesh client for Android.
+ * Centrally enforces persisted Emergency Lockdown across pairing, reconnect, commands, and OTA.
+ * Supports LAN <-> Tailscale/WireGuard failover, QR identity pinning, and streaming verified OTA.
  */
 class JarvisMeshClient(private val vault: SecureVault) {
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
         .pingInterval(25, TimeUnit.SECONDS)
         .build()
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
-    var currentState: ConnectionState = ConnectionState.Offline
+    var currentState: ConnectionState = if (vault.isLockdownActive()) ConnectionState.AccessDenied else ConnectionState.Offline
         private set
     var activeEndpoint: String? = null
         private set
@@ -42,6 +49,7 @@ class JarvisMeshClient(private val vault: SecureVault) {
     var onIncomingLaptopCommand: ((CommandRequest) -> Unit)? = null
     var onOfflineFileIndexUpdated: ((FileIndexSnapshot) -> Unit)? = null
     var onConnectionStateChanged: ((ConnectionState) -> Unit)? = null
+
     @Volatile
     private var manualDisconnect = false
 
@@ -57,15 +65,64 @@ class JarvisMeshClient(private val vault: SecureVault) {
         onConnectionStateChanged?.invoke(state)
     }
 
+    /**
+     * Triggers persisted Emergency Lockdown: closes live sockets, revokes session keys,
+     * and blocks all remote pairing/reconnect/commands/OTA until OS owner verification.
+     */
+    fun triggerLockdown(reason: String) {
+        vault.setLockdownState(true, reason)
+        clearActiveTunnel(ConnectionState.AccessDenied, "Emergency Lockdown")
+    }
+
+    /**
+     * Clears persisted lockdown ONLY after MainActivity completes OS-backed owner credential check.
+     * Does not reuse any old session — forces a fresh handshake.
+     */
+    fun restoreAfterOwnerVerification() {
+        vault.setLockdownState(false, null)
+        manualDisconnect = false
+        clearActiveTunnel(ConnectionState.Offline, "Restored after owner verification")
+    }
+
+    /**
+     * Revokes active remote sessions when Lost Device Mode is activated.
+     */
+    fun revokeRemoteSessionsForLostMode() {
+        clearActiveTunnel(ConnectionState.Offline, "Lost Device Mode activated")
+    }
+
+    private fun clearActiveTunnel(targetState: ConnectionState, closeReason: String) {
+        webSocket?.close(1000, closeReason)
+        webSocket = null
+        sessionId = null
+        sessionKey = null
+        activeEndpoint = null
+        setState(targetState)
+    }
+
     suspend fun pairWithLaptop(
         endpointHost: String,
         port: Int,
         oneTimeCode: String,
-        vpnEndpoint: String? = null
+        vpnEndpoint: String? = null,
+        expectedQrOffer: ParsedPairingOffer? = null
     ): Result<PairedLaptop> = withContext(Dispatchers.IO) {
+        if (vault.isLockdownActive()) {
+            return@withContext Result.failure(SecurityException("Emergency Lockdown is active. Verify owner identity to restore access before pairing."))
+        }
+
+        val host = endpointHost.trim()
+        if (host.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Enter your laptop's LAN or Tailscale IP address."))
+        }
+        val code = oneTimeCode.trim()
+        if (!code.matches(Regex("^\\d{6}$"))) {
+            return@withContext Result.failure(IllegalArgumentException("Enter the 6-digit one-time pairing code shown on Windows."))
+        }
+
         try {
             val bodyJson = JSONObject().apply {
-                put("oneTimeCode", oneTimeCode.trim())
+                put("oneTimeCode", code)
                 put("deviceId", vault.localIdentity.deviceId)
                 put("deviceName", vault.localIdentity.deviceName)
                 put("platform", "Android")
@@ -74,14 +131,22 @@ class JarvisMeshClient(private val vault: SecureVault) {
             }
 
             val req = Request.Builder()
-                .url("http://$endpointHost:$port/api/v1/pair/request")
+                .url("http://$host:$port/api/v1/pair/request")
                 .post(bodyJson.toString().toRequestBody(jsonMedia))
                 .build()
 
             http.newCall(req).execute().use { resp ->
                 val text = resp.body?.string() ?: ""
                 if (!resp.isSuccessful) {
-                    return@withContext Result.failure(IllegalStateException("Pairing failed (${resp.code}): $text"))
+                    val serverErr = runCatching { JSONObject(text).optString("error") }.getOrNull().orEmpty()
+                    val friendly = when {
+                        serverErr.contains("expired", true) -> "Pairing code expired. Generate a fresh QR/code on Windows."
+                        serverErr.contains("invalid", true) -> "Wrong 6-digit pairing code. Check the code on Windows."
+                        serverErr.contains("declined", true) -> "Pairing was declined on your Windows laptop."
+                        serverErr.contains("lockdown", true) -> "Windows laptop is in Emergency Lockdown."
+                        else -> serverErr.ifBlank { "Pairing failed (HTTP ${resp.code})." }
+                    }
+                    return@withContext Result.failure(IllegalStateException(friendly))
                 }
                 val obj = JSONObject(text)
                 val paired = PairedLaptop(
@@ -89,29 +154,36 @@ class JarvisMeshClient(private val vault: SecureVault) {
                     deviceName = obj.getString("deviceName"),
                     signingPublicKeyBase64 = obj.getString("signingPublicKeyBase64"),
                     keyAgreementPublicKeyBase64 = obj.getString("keyAgreementPublicKeyBase64"),
-                    lanEndpoint = endpointHost,
-                    vpnEndpoint = vpnEndpoint,
+                    lanEndpoint = host,
+                    vpnEndpoint = vpnEndpoint?.trim()?.ifBlank { null },
                     port = port
                 )
+
+                // Verify returned laptop cryptographic identity matches scanned QR offer
+                if (expectedQrOffer != null && !PairingQrParser.verifyPairedIdentityMatchesOffer(expectedQrOffer, paired)) {
+                    return@withContext Result.failure(SecurityException("Laptop identity mismatch! The responding host does not match the scanned QR code."))
+                }
+
                 vault.savePairedLaptop(paired)
+                manualDisconnect = false
                 Result.success(paired)
             }
         } catch (e: Exception) {
-            Result.failure(e)
+            Result.failure(IllegalStateException("Could not reach $host:$port (${e.message}). Ensure both devices share Wi-Fi or Tailscale."))
         }
     }
 
-    /**
-     * Attempts LAN endpoint first, then fails over automatically to Tailscale/WireGuard VPN endpoint.
-     * Accurately reports ConnectedLocally, ConnectedRemotely, AuthRequired, AccessDenied, or Offline.
-     */
     suspend fun connectAndAuthenticate(): ConnectionState = withContext(Dispatchers.IO) {
+        if (vault.isLockdownActive()) {
+            setState(ConnectionState.AccessDenied)
+            return@withContext ConnectionState.AccessDenied
+        }
         val laptop = vault.loadPairedLaptop() ?: run {
-            currentState = ConnectionState.Offline
-            return@withContext currentState
+            setState(ConnectionState.Offline)
+            return@withContext ConnectionState.Offline
         }
 
-        currentState = ConnectionState.Connecting
+        setState(ConnectionState.Connecting)
         val candidates = buildList {
             if (!laptop.lanEndpoint.isNullOrBlank()) add(Pair(laptop.lanEndpoint, ConnectionState.ConnectedLocally))
             if (!laptop.vpnEndpoint.isNullOrBlank()) add(Pair(laptop.vpnEndpoint, ConnectionState.ConnectedRemotely))
@@ -138,12 +210,12 @@ class JarvisMeshClient(private val vault: SecureVault) {
                 http.newCall(req).execute().use { resp ->
                     val respText = resp.body?.string() ?: ""
                     if (resp.code == 403) {
-                        currentState = ConnectionState.AccessDenied
-                        return@withContext currentState
+                        setState(ConnectionState.AccessDenied)
+                        return@withContext ConnectionState.AccessDenied
                     }
                     if (resp.code == 401) {
-                        currentState = ConnectionState.AuthRequired
-                        return@withContext currentState
+                        setState(ConnectionState.AuthRequired)
+                        return@withContext ConnectionState.AuthRequired
                     }
                     if (!resp.isSuccessful) return@use
 
@@ -159,8 +231,8 @@ class JarvisMeshClient(private val vault: SecureVault) {
                         serverSig
                     )
                     if (!verified) {
-                        currentState = ConnectionState.AuthRequired
-                        return@withContext currentState
+                        setState(ConnectionState.AuthRequired)
+                        return@withContext ConnectionState.AuthRequired
                     }
 
                     val laptopEcdhPub = Base64.getDecoder().decode(laptop.keyAgreementPublicKeyBase64)
@@ -173,20 +245,24 @@ class JarvisMeshClient(private val vault: SecureVault) {
                     sessionId = sid
                     sessionKey = derivedKey
                     activeEndpoint = "http://$host:${laptop.port}"
-                    currentState = expectedType
+                    vault.setLastConnectedUtc(Instant.now().toString())
+                    setState(expectedType)
                     openLiveWebSocket(host, laptop.port, sid, laptop)
-                    return@withContext currentState
+                    return@withContext expectedType
                 }
             } catch (_: Exception) {
-                // Try next endpoint (LAN -> VPN failover)
+                // Failover to next endpoint (LAN -> Tailscale VPN)
             }
         }
 
-        currentState = ConnectionState.DeviceUnavailable
-        currentState
+        setState(ConnectionState.DeviceUnavailable)
+        ConnectionState.DeviceUnavailable
     }
 
     suspend fun sendCommand(request: CommandRequest): Result<CommandResponse> = withContext(Dispatchers.IO) {
+        if (vault.isLockdownActive()) {
+            return@withContext Result.failure(SecurityException("Blocked: Emergency Lockdown is active."))
+        }
         val payload = JSONObject().apply {
             put("CommandId", request.commandId)
             put("Action", request.action)
@@ -209,6 +285,9 @@ class JarvisMeshClient(private val vault: SecureVault) {
     }
 
     suspend fun pushLocationUpdate(report: DeviceLocationReport): Result<String> = withContext(Dispatchers.IO) {
+        if (vault.isLockdownActive()) {
+            return@withContext Result.failure(SecurityException("Location sync blocked during Emergency Lockdown."))
+        }
         val payload = JSONObject().apply {
             put("DeviceId", report.deviceId)
             put("DeviceName", report.deviceName)
@@ -227,58 +306,129 @@ class JarvisMeshClient(private val vault: SecureVault) {
         sendEncryptedMessage("LocationUpdate", payload)
     }
 
-    data class OtaReleaseInfo(
-        val versionCode: Int,
-        val versionName: String,
-        val fileName: String,
-        val sizeBytes: Long,
-        val sha256Hex: String
-    )
+    /**
+     * Fetches the laptop-signed OTA release manifest using the authenticated paired session
+     * and verifies its ECDSA signature against the pinned laptop signing key.
+     */
+    suspend fun checkOtaUpdate(): Result<OtaReleaseManifest> = withContext(Dispatchers.IO) {
+        if (vault.isLockdownActive()) {
+            return@withContext Result.failure(SecurityException("Updates are disabled during Emergency Lockdown."))
+        }
+        val laptop = vault.loadPairedLaptop() ?: return@withContext Result.failure(IllegalStateException("Pair a laptop before checking for updates."))
+        val base = activeEndpoint ?: return@withContext Result.failure(IllegalStateException("Laptop is offline. Connect over Wi-Fi or Tailscale first."))
+        val sid = sessionId ?: return@withContext Result.failure(IllegalStateException("Authenticated session required."))
 
-    suspend fun checkOtaUpdate(): Result<OtaReleaseInfo> = withContext(Dispatchers.IO) {
-        val base = activeEndpoint ?: return@withContext Result.failure(IllegalStateException("Connect to laptop first."))
         try {
-            val req = Request.Builder().url("$base/api/v1/ota/latest").get().build()
+            val req = Request.Builder()
+                .url("$base/api/v1/ota/latest")
+                .header("X-Jarvis-Device-Id", vault.localIdentity.deviceId)
+                .header("X-Jarvis-Session-Id", sid)
+                .get()
+                .build()
+
             http.newCall(req).execute().use { resp ->
                 val text = resp.body?.string() ?: ""
-                if (!resp.isSuccessful) return@withContext Result.failure(IllegalStateException("OTA check failed (${resp.code})"))
+                if (resp.code == 401) {
+                    setState(ConnectionState.AuthRequired)
+                    return@withContext Result.failure(SecurityException("Session expired. Reconnect to check updates."))
+                }
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException("OTA check failed (HTTP ${resp.code}). Update Windows Companion first if running an older version."))
+                }
+
                 val o = JSONObject(text)
-                Result.success(
-                    OtaReleaseInfo(
-                        versionCode = o.getInt("versionCode"),
-                        versionName = o.getString("versionName"),
-                        fileName = o.getString("fileName"),
-                        sizeBytes = o.getLong("sizeBytes"),
-                        sha256Hex = o.getString("sha256Hex")
-                    )
+                val manifest = OtaReleaseManifest(
+                    artifactId = o.getString("ArtifactId"),
+                    packageName = o.getString("PackageName"),
+                    versionCode = o.getInt("VersionCode"),
+                    versionName = o.getString("VersionName"),
+                    fileName = o.getString("FileName"),
+                    sizeBytes = o.getLong("SizeBytes"),
+                    sha256Hex = o.getString("Sha256Hex"),
+                    signatureBase64 = o.getString("SignatureBase64")
                 )
+
+                if (!OtaVerifier.verifyManifestSignature(manifest, laptop.signingPublicKeyBase64)) {
+                    return@withContext Result.failure(SecurityException("OTA manifest signature verification failed! Update rejected."))
+                }
+
+                Result.success(manifest)
             }
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
 
-    suspend fun downloadVerifiedOtaApk(otaDir: java.io.File, expectedSha256Hex: String, fileName: String): Result<java.io.File> =
-        withContext(Dispatchers.IO) {
-            val base = activeEndpoint ?: return@withContext Result.failure(IllegalStateException("Connect to laptop first."))
-            try {
-                otaDir.mkdirs()
-                val outFile = java.io.File(otaDir, fileName)
-                val req = Request.Builder().url("$base/api/v1/ota/download").get().build()
-                http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@withContext Result.failure(IllegalStateException("OTA download failed (${resp.code})"))
-                    val bytes = resp.body?.bytes() ?: throw IllegalStateException("Empty APK body.")
-                    val actualSha = JarvisCryptoEngine.sha256Hex(bytes)
-                    if (!actualSha.equals(expectedSha256Hex, ignoreCase = true)) {
-                        throw SecurityException("APK SHA-256 verification failed! Update aborted for safety.")
-                    }
-                    outFile.writeBytes(bytes)
-                }
-                Result.success(outFile)
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
+    /**
+     * Streams the exact artifact identified by the signed manifest to disk, computing SHA-256 on the fly
+     * and cleaning up partial/failed files automatically.
+     */
+    suspend fun downloadVerifiedOtaApk(
+        otaDir: File,
+        manifest: OtaReleaseManifest,
+        onProgress: ((Int) -> Unit)? = null
+    ): Result<File> = withContext(Dispatchers.IO) {
+        if (vault.isLockdownActive()) {
+            return@withContext Result.failure(SecurityException("Updates are blocked during Emergency Lockdown."))
         }
+        val base = activeEndpoint ?: return@withContext Result.failure(IllegalStateException("Laptop is offline."))
+        val sid = sessionId ?: return@withContext Result.failure(IllegalStateException("Authenticated session required."))
+
+        otaDir.mkdirs()
+        val tempFile = File(otaDir, "${manifest.artifactId}.download.tmp")
+        val finalFile = File(otaDir, manifest.fileName)
+        if (tempFile.exists()) tempFile.delete()
+
+        try {
+            val req = Request.Builder()
+                .url("$base/api/v1/ota/download/${manifest.artifactId}")
+                .header("X-Jarvis-Device-Id", vault.localIdentity.deviceId)
+                .header("X-Jarvis-Session-Id", sid)
+                .get()
+                .build()
+
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException("APK download failed (HTTP ${resp.code})."))
+                }
+                val body = resp.body ?: throw IllegalStateException("Empty APK stream.")
+                val total = if (manifest.sizeBytes > 0) manifest.sizeBytes else body.contentLength()
+                val digest = MessageDigest.getInstance("SHA-256")
+                var downloaded = 0L
+                val buf = ByteArray(32 * 1024)
+
+                body.byteStream().use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            output.write(buf, 0, read)
+                            digest.update(buf, 0, read)
+                            downloaded += read
+                            if (total > 0) {
+                                onProgress?.invoke(((downloaded * 100) / total).toInt().coerceIn(0, 100))
+                            }
+                        }
+                    }
+                }
+
+                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                if (!actualSha.equals(manifest.sha256Hex, ignoreCase = true)) {
+                    tempFile.delete()
+                    return@withContext Result.failure(SecurityException("SHA-256 integrity mismatch! Downloaded file removed."))
+                }
+                if (finalFile.exists()) finalFile.delete()
+                if (!tempFile.renameTo(finalFile)) {
+                    tempFile.copyTo(finalFile, overwrite = true)
+                    tempFile.delete()
+                }
+            }
+            Result.success(finalFile)
+        } catch (e: Exception) {
+            runCatching { tempFile.delete() }
+            Result.failure(IllegalStateException("Update interrupted: ${e.message}"))
+        }
+    }
 
     suspend fun syncFileIndex(): Result<FileIndexSnapshot> = withContext(Dispatchers.IO) {
         sendCommand(CommandRequest(UUID.randomUUID().toString(), "files.index")).mapCatching { res ->
@@ -314,6 +464,9 @@ class JarvisMeshClient(private val vault: SecureVault) {
 
     suspend fun uploadEncryptedFile(fileName: String, bytes: ByteArray, targetFolderAlias: String = "downloads"): Result<String> =
         withContext(Dispatchers.IO) {
+            if (vault.isLockdownActive()) {
+                return@withContext Result.failure(SecurityException("File transfer blocked during Emergency Lockdown."))
+            }
             val sha = JarvisCryptoEngine.sha256Hex(bytes)
             val transferId = UUID.randomUUID().toString()
             val chunkSize = 64 * 1024
@@ -341,8 +494,9 @@ class JarvisMeshClient(private val vault: SecureVault) {
         }
 
     private fun sendEncryptedMessage(messageType: String, plaintextJson: String): Result<String> {
+        if (vault.isLockdownActive()) return Result.failure(SecurityException("Emergency Lockdown is active."))
         val laptop = vault.loadPairedLaptop() ?: return Result.failure(IllegalStateException("No paired laptop."))
-        val sid = sessionId ?: return Result.failure(IllegalStateException("Not connected. Tap Connect first."))
+        val sid = sessionId ?: return Result.failure(IllegalStateException("Laptop is offline."))
         val key = sessionKey ?: return Result.failure(IllegalStateException("Missing session key."))
         val base = activeEndpoint ?: return Result.failure(IllegalStateException("No active endpoint."))
 
@@ -365,7 +519,7 @@ class JarvisMeshClient(private val vault: SecureVault) {
             http.newCall(req).execute().use { resp ->
                 val respText = resp.body?.string() ?: ""
                 if (!resp.isSuccessful) {
-                    if (resp.code == 401) currentState = ConnectionState.AuthRequired
+                    if (resp.code == 401) setState(ConnectionState.AuthRequired)
                     return Result.failure(IllegalStateException("Server error (${resp.code}): $respText"))
                 }
                 val replyEnv = jsonToEnvelope(respText)
@@ -385,6 +539,7 @@ class JarvisMeshClient(private val vault: SecureVault) {
             .build()
         webSocket = http.newWebSocket(req, object : WebSocketListener() {
             override fun onMessage(ws: WebSocket, text: String) {
+                if (vault.isLockdownActive()) return
                 try {
                     val key = sessionKey ?: return
                     val env = jsonToEnvelope(text)
@@ -412,23 +567,19 @@ class JarvisMeshClient(private val vault: SecureVault) {
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                setState(ConnectionState.Offline)
+                setState(if (vault.isLockdownActive()) ConnectionState.AccessDenied else ConnectionState.Offline)
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                setState(ConnectionState.Reconnecting)
+                setState(if (vault.isLockdownActive()) ConnectionState.AccessDenied else ConnectionState.Reconnecting)
             }
         })
     }
 
-    /**
-     * Keeps the phone permanently connected to the paired Windows laptop across LAN and Tailscale VPN
-     * with automatic exponential backoff (2s -> 4s -> 8s -> 15s -> 30s).
-     */
-    suspend fun runAutoReconnectLoop(isLockdown: () -> Boolean) {
+    suspend fun runAutoReconnectLoop() {
         var backoffMs = 2000L
         while (true) {
-            if (!manualDisconnect && !isLockdown() && vault.loadPairedLaptop() != null) {
+            if (!manualDisconnect && !vault.isLockdownActive() && !vault.isLostDeviceModeActive() && vault.loadPairedLaptop() != null) {
                 val isConnected = currentState == ConnectionState.ConnectedLocally ||
                     currentState == ConnectionState.ConnectedRemotely
                 if (!isConnected) {
@@ -449,16 +600,13 @@ class JarvisMeshClient(private val vault: SecureVault) {
     }
 
     fun resumeAutoConnect() {
+        if (vault.isLockdownActive()) return
         manualDisconnect = false
     }
 
     fun disconnect() {
         manualDisconnect = true
-        webSocket?.close(1000, "Owner disconnect")
-        webSocket = null
-        sessionId = null
-        sessionKey = null
-        setState(ConnectionState.Offline)
+        clearActiveTunnel(if (vault.isLockdownActive()) ConnectionState.AccessDenied else ConnectionState.Offline, "Owner disconnect")
     }
 
     private fun envelopeToJson(e: EncryptedEnvelope): String = JSONObject().apply {

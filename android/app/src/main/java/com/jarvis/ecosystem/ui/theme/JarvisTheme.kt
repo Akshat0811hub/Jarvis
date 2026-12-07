@@ -5,27 +5,30 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-val MidnightNavy = Color(0xFF060A14)
-val GraphiteBlack = Color(0xFF0D1321)
-val GlassSurface = Color(0xFF141D33)
-val GlassBorder = Color(0xFF243456)
-val ElectricCyan = Color(0xFF00E5FF)
-val SubtleBlue = Color(0xFF3B82F6)
-val TextPrimary = Color(0xFFF1F5F9)
-val TextSecondary = Color(0xFF94A3B8)
-val JarvisSuccess = Color(0xFF10B981)
-val JarvisWarning = Color(0xFFF59E0B)
-val JarvisDanger = Color(0xFFEF4444)
+// Project J.A.R.V.I.S. Private Device Console Palette
+val CanvasBlack = Color(0xFF0B1016)
+val CharcoalSurface = Color(0xFF121B25)
+val ElevatedSurface = Color(0xFF182433)
+val ConsoleBorder = Color(0xFF223244)
+val AccentTeal = Color(0xFF55E6C1)
+val TextPrimary = Color(0xFFEDF4F7)
+val TextSecondary = Color(0xFF9CADBB)
+val WarningAmber = Color(0xFFF5B041)
+val DangerRed = Color(0xFFF05252)
 
 private val JarvisColorScheme = darkColorScheme(
-    primary = ElectricCyan,
-    onPrimary = MidnightNavy,
-    secondary = SubtleBlue,
-    background = MidnightNavy,
+    primary = AccentTeal,
+    onPrimary = CanvasBlack,
+    secondary = AccentTeal,
+    onSecondary = CanvasBlack,
+    background = CanvasBlack,
     onBackground = TextPrimary,
-    surface = GlassSurface,
+    surface = CharcoalSurface,
     onSurface = TextPrimary,
-    error = JarvisDanger
+    surfaceVariant = ElevatedSurface,
+    onSurfaceVariant = TextSecondary,
+    outline = ConsoleBorder,
+    error = DangerRed
 )
 
 @Composable

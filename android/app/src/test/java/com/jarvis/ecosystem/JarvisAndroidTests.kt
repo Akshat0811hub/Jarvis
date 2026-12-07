@@ -1,11 +1,18 @@
 package com.jarvis.ecosystem
 
 import com.jarvis.ecosystem.ai.HinglishCommandRouter
+import com.jarvis.ecosystem.model.PairedLaptop
 import com.jarvis.ecosystem.model.PermissionCategory
 import com.jarvis.ecosystem.model.TargetDevice
+import com.jarvis.ecosystem.pairing.PairingQrParser
+import com.jarvis.ecosystem.pairing.QrParseResult
 import com.jarvis.ecosystem.security.JarvisCryptoEngine
+import com.jarvis.ecosystem.security.OtaReleaseManifest
+import com.jarvis.ecosystem.security.OtaVerifier
 import org.junit.Assert.*
 import org.junit.Test
+import java.time.Instant
+import java.util.Base64
 
 class JarvisAndroidTests {
 
@@ -64,5 +71,71 @@ class JarvisAndroidTests {
         val r5 = HinglishCommandRouter.route("Jarvis, laptop shutdown kar do.")
         assertEquals("power.shutdown", r5.action)
         assertEquals(PermissionCategory.CategoryD_SensitiveActions, r5.category)
+
+        val r6 = HinglishCommandRouter.route("chatgpt open krke uske andr write a poem likh do")
+        assertEquals("browser.chatgpt", r6.action)
+        assertEquals("write a poem", r6.parameters["prompt"])
+    }
+
+    @Test
+    fun pairingQrParser_validatesPayloadExpiryAndIdentityPinning() {
+        val future = Instant.now().plusSeconds(120).toString()
+        val validJson = """
+            {
+              "DeviceId": "win-abc123",
+              "DeviceName": "DESKTOP-TEST",
+              "Platform": "Windows",
+              "SigningPublicKeyBase64": "SIGN_PUB_1",
+              "KeyAgreementPublicKeyBase64": "ECDH_PUB_1",
+              "OneTimeCode": "482910",
+              "LanEndpoint": "192.168.1.22",
+              "VpnEndpoint": "100.64.1.5",
+              "Port": 8443,
+              "ExpiresAtUtc": "$future"
+            }
+        """.trimIndent()
+
+        val parsed = PairingQrParser.parse(validJson)
+        assertTrue(parsed is QrParseResult.Valid)
+        val offer = (parsed as QrParseResult.Valid).offer
+        assertEquals("win-abc123", offer.deviceId)
+        assertEquals("482910", offer.oneTimeCode)
+
+        val matchingLaptop = PairedLaptop("win-abc123", "DESKTOP-TEST", "SIGN_PUB_1", "ECDH_PUB_1", "192.168.1.22", "100.64.1.5", 8443)
+        val spoofedLaptop = matchingLaptop.copy(signingPublicKeyBase64 = "EVIL_KEY")
+        assertTrue(PairingQrParser.verifyPairedIdentityMatchesOffer(offer, matchingLaptop))
+        assertFalse(PairingQrParser.verifyPairedIdentityMatchesOffer(offer, spoofedLaptop))
+
+        // Expired QR must be rejected
+        val expiredJson = validJson.replace(future, Instant.now().minusSeconds(60).toString())
+        assertTrue(PairingQrParser.parse(expiredJson) is QrParseResult.Expired)
+
+        // Malformed QR must be rejected
+        assertTrue(PairingQrParser.parse("not-json") is QrParseResult.Invalid)
+    }
+
+    @Test
+    fun otaVerifier_verifiesSignedManifestAndVersionComparison() {
+        val laptopKeys = JarvisCryptoEngine.generateDeviceKeyPair()
+        val pubB64 = Base64.getEncoder().encodeToString(laptopKeys.signingPublicSpki)
+
+        val unsigned = OtaReleaseManifest(
+            artifactId = "jarvis-10600-abcdef123456",
+            packageName = "com.jarvis.ecosystem",
+            versionCode = 10600,
+            versionName = "1.6.0",
+            fileName = "JARVIS-Android-1.6.0-signed.apk",
+            sizeBytes = 44000000L,
+            sha256Hex = "abcdef1234567890",
+            signatureBase64 = ""
+        )
+        val canonical = OtaVerifier.buildCanonicalManifest(unsigned).toByteArray(Charsets.UTF_8)
+        val sig = Base64.getEncoder().encodeToString(JarvisCryptoEngine.signData(laptopKeys.signingPrivatePkcs8, canonical))
+        val signed = unsigned.copy(signatureBase64 = sig)
+
+        assertTrue(OtaVerifier.verifyManifestSignature(signed, pubB64))
+        assertFalse(OtaVerifier.verifyManifestSignature(signed.copy(versionCode = 99999), pubB64))
+        assertTrue(OtaVerifier.isUpdateNewer(10600, 10500L))
+        assertFalse(OtaVerifier.isUpdateNewer(10500, 10500L))
     }
 }

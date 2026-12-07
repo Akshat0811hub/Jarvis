@@ -162,7 +162,7 @@ public sealed class LocalAiEngine
         {
             string extracted = Regex.Replace(
                 text,
-                @"(?i)(hey\s+)?jarvis|chat\s*gpt|open\s*(kar|kr|kro|karke|krke|karo)?|kholo|khol\s*ke|uske\s*(andar|andr|mein|me)|likh\s*(do|de|dena)?|type\s*(kar|kr|kro)?|pucho|ask|on\s*(my\s*)?laptop",
+                @"(?i)(hey\s+)?jarvis|chat\s*gpt|open\s*(karke|krke|karo|kro|kar|kr)?|kholo|khol\s*ke|uske\s*(andar|andr|mein|me)|likh\s*(dena|do|de)?|type\s*(karo|kro|kar|kr)?|pucho|\bask\b|on\s*(my\s*)?laptop",
                 " ").Trim();
             extracted = Regex.Replace(extracted, @"\s+", " ").Trim(',', '.', ':');
             return new RoutedIntent(

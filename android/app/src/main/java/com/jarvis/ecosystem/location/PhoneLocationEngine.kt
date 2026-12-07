@@ -12,18 +12,27 @@ import android.os.BatteryManager
 import androidx.core.content.ContextCompat
 import com.jarvis.ecosystem.model.DeviceLocationReport
 import com.jarvis.ecosystem.model.LocationStatus
+import com.jarvis.ecosystem.security.SecureVault
 import java.time.Instant
 
 /**
  * Official root-free Android Location engine using LocationManager (GPS + Network).
- * Honestly reports PermissionDenied, Paused, Unavailable, or Available. Never fabricates GPS.
+ * Persists pause state across restarts and honestly reports PermissionDenied, Paused, Unavailable, or Available.
  */
 class PhoneLocationEngine(
     private val context: Context,
     private val deviceId: String,
-    private val deviceName: String
+    private val deviceName: String,
+    private val vault: SecureVault? = null
 ) {
-    var isLocationSharingPaused: Boolean = false
+    var isLocationSharingPaused: Boolean
+        get() = vault?.isLocationSharingPaused() ?: _fallbackPaused
+        set(value) {
+            _fallbackPaused = value
+            vault?.setLocationSharingPaused(value)
+        }
+
+    private var _fallbackPaused: Boolean = false
     var lastKnownReport: DeviceLocationReport? = null
         private set
 

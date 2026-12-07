@@ -135,6 +135,57 @@ class SecureVault(context: Context) {
         prefs.edit().remove("location_history").apply()
     }
 
+    // Persisted Emergency Lockdown state (survives app restarts)
+    fun isLockdownActive(): Boolean = prefs.getBoolean("lockdown_active", false)
+
+    fun getLockdownReason(): String? = prefs.getString("lockdown_reason", null)
+
+    fun setLockdownState(active: Boolean, reason: String?) {
+        prefs.edit()
+            .putBoolean("lockdown_active", active)
+            .putString("lockdown_reason", if (active) (reason ?: "Owner triggered lockdown") else null)
+            .apply()
+    }
+
+    // Persisted location-sharing pause state
+    fun isLocationSharingPaused(): Boolean = prefs.getBoolean("location_paused", false)
+
+    fun setLocationSharingPaused(paused: Boolean) {
+        prefs.edit().putBoolean("location_paused", paused).apply()
+    }
+
+    // Persisted Lost Device Mode state
+    fun isLostDeviceModeActive(): Boolean = prefs.getBoolean("lost_device_mode", false)
+
+    fun setLostDeviceModeActive(active: Boolean) {
+        prefs.edit().putBoolean("lost_device_mode", active).apply()
+    }
+
+    // Persisted TTS preference
+    fun isSpeakResponsesEnabled(): Boolean = prefs.getBoolean("speak_responses", true)
+
+    fun setSpeakResponsesEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("speak_responses", enabled).apply()
+    }
+
+    // Last seen / connected timestamp
+    fun getLastConnectedUtc(): String? = prefs.getString("last_connected_utc", null)
+
+    fun setLastConnectedUtc(isoUtc: String) {
+        prefs.edit().putString("last_connected_utc", isoUtc).apply()
+    }
+
+    // On-device opt-in voice calibration metadata (deletable, never uploaded)
+    fun getVoiceCalibrationSummary(): String? = prefs.getString("voice_calibration_meta", null)
+
+    fun saveVoiceCalibrationSummary(summary: String) {
+        prefs.edit().putString("voice_calibration_meta", summary).apply()
+    }
+
+    fun deleteVoiceCalibrationData() {
+        prefs.edit().remove("voice_calibration_meta").apply()
+    }
+
     /**
      * Saves the encrypted laptop file catalog locally so it remains browsable and searchable
      * even after the Windows laptop is completely powered off.

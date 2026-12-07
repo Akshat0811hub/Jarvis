@@ -32,6 +32,7 @@ public sealed class JarvisMeshServer : IDisposable
     private readonly WindowsLocationService _locationService;
     private readonly LocalAiEngine _aiEngine;
     private readonly FileIndexSyncEngine _fileIndexEngine;
+    private readonly OtaReleaseManager _otaReleaseManager;
 
     private WebApplication? _webApp;
     private UdpClient? _udpBeacon;
@@ -79,7 +80,26 @@ public sealed class JarvisMeshServer : IDisposable
             identity.LocalIdentity.DeviceName,
             automation.AllowedFolders);
         _fileIndexEngine.OnIndexUpdated += snapshot => _ = BroadcastFileIndexAsync(snapshot);
+        _otaReleaseManager = new OtaReleaseManager();
+        _accessControl.OnAllSessionsRevoked += () => _ = CloseAllLiveWebSocketsAsync("Sessions revoked");
         Port = port;
+    }
+
+    public async Task CloseAllLiveWebSocketsAsync(string reason)
+    {
+        foreach (var kv in _connectedSockets.ToArray())
+        {
+            if (_connectedSockets.TryRemove(kv.Key, out var ws))
+            {
+                try
+                {
+                    if (ws.State == WebSocketState.Open)
+                        await ws.CloseAsync(WebSocketCloseStatus.PolicyViolation, reason, CancellationToken.None);
+                }
+                catch { }
+            }
+        }
+        UpdatePeerState(_accessControl.IsLockdownActive ? ConnectionState.AccessDenied : ConnectionState.Offline, reason);
     }
 
     public FileIndexSyncEngine FileIndexEngine => _fileIndexEngine;
@@ -146,7 +166,7 @@ public sealed class JarvisMeshServer : IDisposable
         app.MapPost("/api/v1/session/handshake", HandleSessionHandshakeAsync);
         app.MapPost("/api/v1/envelope", HandleEncryptedEnvelopeAsync);
         app.MapGet("/api/v1/ota/latest", HandleOtaLatestAsync);
-        app.MapGet("/api/v1/ota/download", HandleOtaDownloadAsync);
+        app.MapGet("/api/v1/ota/download/{artifactId}", HandleOtaDownloadByIdAsync);
         app.Map("/ws/v1/mesh", async ctx => await HandleWebSocketAsync(ctx, _cts.Token));
 
         _webApp = app;
@@ -186,6 +206,13 @@ public sealed class JarvisMeshServer : IDisposable
 
     private async Task HandlePairingRequestAsync(HttpContext ctx)
     {
+        if (_accessControl.IsLockdownActive)
+        {
+            ctx.Response.StatusCode = 403;
+            await WriteJsonAsync(ctx.Response, new { error = "Pairing is blocked while JARVIS Emergency Lockdown is active." });
+            return;
+        }
+
         string body = await new StreamReader(ctx.Request.Body, Encoding.UTF8).ReadToEndAsync();
         using var doc = JsonDocument.Parse(body);
         var root = doc.RootElement;
@@ -677,61 +704,52 @@ public sealed class JarvisMeshServer : IDisposable
         return b.Length == 4 && b[0] == 100 && b[1] >= 64 && b[1] <= 127;
     }
 
-    private static FileInfo? FindLatestSignedApk()
+    private bool ValidateAuthenticatedOtaRequest(HttpContext ctx)
     {
-        string[] searchDirs =
-        [
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ProjectJARVIS", "ota"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Jarvis", "dist", "android")
-        ];
-        return searchDirs
-            .Where(Directory.Exists)
-            .SelectMany(d => Directory.EnumerateFiles(d, "JARVIS-Android-*-signed.apk"))
-            .Select(p => new FileInfo(p))
-            .OrderByDescending(f => f.LastWriteTimeUtc)
-            .FirstOrDefault();
-    }
-
-    private static (int VersionCode, string VersionName) ParseApkVersion(string fileName)
-    {
-        // e.g. JARVIS-Android-1.5.0-signed.apk -> versionName 1.5.0, versionCode 10500
-        var m = System.Text.RegularExpressions.Regex.Match(fileName, @"(\d+)\.(\d+)\.(\d+)");
-        if (!m.Success) return (1, "1.0.0");
-        int major = int.Parse(m.Groups[1].Value);
-        int minor = int.Parse(m.Groups[2].Value);
-        int patch = int.Parse(m.Groups[3].Value);
-        return (major * 10000 + minor * 100 + patch, $"{major}.{minor}.{patch}");
+        if (_accessControl.IsLockdownActive || _accessControl.IsRemoteAccessPaused)
+            return false;
+        string? deviceId = ctx.Request.Headers["X-Jarvis-Device-Id"].FirstOrDefault();
+        string? sessionId = ctx.Request.Headers["X-Jarvis-Session-Id"].FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(deviceId) || string.IsNullOrWhiteSpace(sessionId))
+            return false;
+        var peer = _database.GetPairedDevice(deviceId);
+        if (peer is null || peer.IsRevoked) return false;
+        return _accessControl.ValidateSession(sessionId, deviceId) is not null;
     }
 
     private async Task HandleOtaLatestAsync(HttpContext ctx)
     {
-        var apk = FindLatestSignedApk();
-        if (apk is null)
+        if (!ValidateAuthenticatedOtaRequest(ctx))
+        {
+            ctx.Response.StatusCode = 401;
+            await WriteJsonAsync(ctx.Response, new { error = "Authenticated paired session required for OTA metadata." });
+            return;
+        }
+
+        var manifest = await _otaReleaseManager.GetSignedLatestManifestAsync(_identity.SigningPrivateKeyPkcs8);
+        if (manifest is null)
         {
             ctx.Response.StatusCode = 404;
             await WriteJsonAsync(ctx.Response, new { error = "No signed Android APK found on laptop." });
             return;
         }
-        var (vCode, vName) = ParseApkVersion(apk.Name);
-        string sha = await CryptoEngine.ComputeFileSha256HexAsync(apk.FullName);
-        await WriteJsonAsync(ctx.Response, new
-        {
-            versionCode = vCode,
-            versionName = vName,
-            fileName = apk.Name,
-            sizeBytes = apk.Length,
-            sha256Hex = sha,
-            updatedAtUtc = apk.LastWriteTimeUtc
-        });
+        await WriteJsonAsync(ctx.Response, manifest);
     }
 
-    private async Task HandleOtaDownloadAsync(HttpContext ctx)
+    private async Task HandleOtaDownloadByIdAsync(HttpContext ctx, string artifactId)
     {
-        var apk = FindLatestSignedApk();
+        if (!ValidateAuthenticatedOtaRequest(ctx))
+        {
+            ctx.Response.StatusCode = 401;
+            await WriteJsonAsync(ctx.Response, new { error = "Authenticated paired session required for OTA download." });
+            return;
+        }
+
+        var apk = await _otaReleaseManager.FindArtifactByIdAsync(artifactId);
         if (apk is null)
         {
             ctx.Response.StatusCode = 404;
-            await WriteJsonAsync(ctx.Response, new { error = "No signed Android APK available." });
+            await WriteJsonAsync(ctx.Response, new { error = $"OTA artifact '{artifactId}' not found." });
             return;
         }
         ctx.Response.ContentType = "application/vnd.android.package-archive";

@@ -1,55 +1,63 @@
 <Window x:Class="Jarvis.Companion.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="J.A.R.V.I.S. — Personal AI Ecosystem (Windows Companion)"
-        Width="1240" Height="800" MinWidth="1024" MinHeight="680"
+        Title="J.A.R.V.I.S. — Private Device Console"
+        Width="1280" Height="820" MinWidth="960" MinHeight="640"
         WindowStartupLocation="CenterScreen"
-        Background="{StaticResource MidnightNavyBrush}"
+        Background="{StaticResource CanvasBrush}"
         Foreground="{StaticResource TextPrimaryBrush}"
-        FontFamily="Segoe UI Variable, Segoe UI">
+        FontFamily="Segoe UI Variable, Segoe UI"
+        UseLayoutRounding="True">
     <Grid>
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="248"/>
+            <ColumnDefinition Width="244"/>
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
-        <!-- LEFT SIDEBAR -->
-        <Border Grid.Column="0" Background="{StaticResource GraphiteBlackBrush}" BorderBrush="{StaticResource GlassBorderBrush}" BorderThickness="0,0,1,0">
+        <!-- GROUPED SIDEBAR -->
+        <Border Grid.Column="0" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,1,0">
             <DockPanel LastChildFill="True">
-                <!-- Brand Header -->
-                <StackPanel DockPanel.Dock="Top" Margin="18,22,18,16">
+                <!-- Brand -->
+                <StackPanel DockPanel.Dock="Top" Margin="18,20,18,12">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Ellipse Width="12" Height="12" Fill="{StaticResource ElectricCyanBrush}" Margin="0,0,10,0"/>
-                        <TextBlock Text="J.A.R.V.I.S." FontSize="22" FontWeight="Bold" Foreground="{StaticResource TextPrimaryBrush}"/>
+                        <Border Width="10" Height="10" CornerRadius="5" Background="{StaticResource AccentTealBrush}" Margin="0,0,10,0"/>
+                        <TextBlock Text="J.A.R.V.I.S." FontSize="20" FontWeight="Bold" Foreground="{StaticResource TextPrimaryBrush}"/>
                     </StackPanel>
-                    <TextBlock Text="PRIVATE AI ECOSYSTEM • WINDOWS" FontSize="10" Foreground="{StaticResource ElectricCyanBrush}" Margin="22,3,0,0" FontWeight="SemiBold"/>
+                    <TextBlock Text="PRIVATE DEVICE CONSOLE" FontSize="10" Foreground="{StaticResource TextSecondaryBrush}" Margin="20,2,0,0" FontWeight="SemiBold"/>
                 </StackPanel>
 
-                <!-- Bottom Emergency Lockdown Button -->
-                <StackPanel DockPanel.Dock="Bottom" Margin="14,10,14,16">
-                    <Border Background="#1A0F14" BorderBrush="#4C1D24" BorderThickness="1" CornerRadius="10" Padding="10" Margin="0,0,0,10">
+                <!-- Bottom Status & Emergency Lockdown -->
+                <StackPanel DockPanel.Dock="Bottom" Margin="12,8,12,14">
+                    <Border Background="#0E151D" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="9" Padding="10" Margin="0,0,0,10">
                         <StackPanel>
-                            <TextBlock x:Name="SidebarConnStatusText" Text="● Offline (Waiting for Phone)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource WarningBrush}"/>
-                            <TextBlock x:Name="SidebarMeshInfoText" Text="LAN / VPN Mesh Ready" FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,3,0,0"/>
+                            <TextBlock x:Name="SidebarConnStatusText" Text="OFFLINE • WAITING FOR PHONE" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource WarningAmberBrush}"/>
+                            <TextBlock x:Name="SidebarMeshInfoText" Text="LAN / Tailscale Mesh Ready" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
                     </Border>
-                    <Button x:Name="BtnSidebarLockdown" Content="EMERGENCY LOCKDOWN" Style="{StaticResource DangerButton}" Click="BtnLockdown_Click"/>
+                    <Button x:Name="BtnSidebarLockdown" Content="Emergency Lockdown" Style="{StaticResource DangerButton}" Click="BtnLockdown_Click"/>
                 </StackPanel>
 
-                <!-- 11 Windows Screens Navigation -->
+                <!-- Grouped Navigation -->
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <StackPanel Margin="6,4">
-                        <Button Tag="Welcome" Content="1.  Welcome &amp; Readiness" Style="{StaticResource NavButton}" Click="Nav_Click"/>
-                        <Button Tag="Pairing" Content="2.  Device Pairing (QR)" Style="{StaticResource NavButton}" Click="Nav_Click"/>
-                        <Button Tag="Assistant" Content="3.  Assistant Dashboard" Style="{StaticResource NavButton}" Click="Nav_Click"/>
-                        <Button Tag="Connections" Content="4.  Connection Manager" Style="{StaticResource NavButton}" Click="Nav_Click"/>
-                        <Button Tag="Location" Content="5.  Location &amp; Find My" Style="{StaticResource NavButton}" Click="Nav_Click"/>
-                        <Button Tag="RemoteControl" Content="6.  Remote Phone Control" Style="{StaticResource NavButton}" Click="Nav_Click"/>
-                        <Button Tag="Files" Content="7.  Secure File Sharing" Style="{StaticResource NavButton}" Click="Nav_Click"/>
-                        <Button Tag="AiModels" Content="8.  AI Model Manager" Style="{StaticResource NavButton}" Click="Nav_Click"/>
-                        <Button Tag="Security" Content="9.  Security Centre" Style="{StaticResource NavButton}" Click="Nav_Click"/>
-                        <Button Tag="Privacy" Content="10. Privacy Settings" Style="{StaticResource NavButton}" Click="Nav_Click"/>
-                        <Button Tag="History" Content="11. Activity History" Style="{StaticResource NavButton}" Click="Nav_Click"/>
+                    <StackPanel x:Name="NavPanel" Margin="0,0,0,8">
+                        <TextBlock Text="CORE" Style="{StaticResource SidebarGroupLabel}"/>
+                        <Button x:Name="NavAssistant" Content="Dashboard &amp; Assistant" Style="{StaticResource NavButton}" Click="Nav_Click" CommandParameter="Assistant"/>
+                        <Button x:Name="NavWelcome" Content="Hardware Readiness" Style="{StaticResource NavButton}" Click="Nav_Click" CommandParameter="Welcome"/>
+
+                        <TextBlock Text="DEVICES &amp; LOCATION" Style="{StaticResource SidebarGroupLabel}"/>
+                        <Button x:Name="NavPairing" Content="Device Pairing (QR)" Style="{StaticResource NavButton}" Click="Nav_Click" CommandParameter="Pairing"/>
+                        <Button x:Name="NavConnections" Content="Connection Manager" Style="{StaticResource NavButton}" Click="Nav_Click" CommandParameter="Connections"/>
+                        <Button x:Name="NavLocation" Content="Find My &amp; Location" Style="{StaticResource NavButton}" Click="Nav_Click" CommandParameter="Location"/>
+                        <Button x:Name="NavRemoteControl" Content="Remote Phone Control" Style="{StaticResource NavButton}" Click="Nav_Click" CommandParameter="RemoteControl"/>
+
+                        <TextBlock Text="DATA &amp; AI" Style="{StaticResource SidebarGroupLabel}"/>
+                        <Button x:Name="NavFiles" Content="Secure File Sharing" Style="{StaticResource NavButton}" Click="Nav_Click" CommandParameter="Files"/>
+                        <Button x:Name="NavAiModels" Content="Local AI Models" Style="{StaticResource NavButton}" Click="Nav_Click" CommandParameter="AiModels"/>
+
+                        <TextBlock Text="SECURITY &amp; PRIVACY" Style="{StaticResource SidebarGroupLabel}"/>
+                        <Button x:Name="NavSecurity" Content="Security Centre" Style="{StaticResource NavButton}" Click="Nav_Click" CommandParameter="Security"/>
+                        <Button x:Name="NavPrivacy" Content="Privacy &amp; Data" Style="{StaticResource NavButton}" Click="Nav_Click" CommandParameter="Privacy"/>
+                        <Button x:Name="NavHistory" Content="Activity History" Style="{StaticResource NavButton}" Click="Nav_Click" CommandParameter="History"/>
                     </StackPanel>
                 </ScrollViewer>
             </DockPanel>
@@ -58,89 +66,82 @@
         <!-- MAIN WORKSPACE -->
         <DockPanel Grid.Column="1">
             <!-- Top Bar -->
-            <Border DockPanel.Dock="Top" Height="64" Background="{StaticResource GraphiteBlackBrush}" BorderBrush="{StaticResource GlassBorderBrush}" BorderThickness="0,0,0,1" Padding="24,0">
+            <Border DockPanel.Dock="Top" Height="60" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="24,0">
                 <Grid>
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock x:Name="TopScreenTitle" Text="Assistant Dashboard" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}"/>
-                    </StackPanel>
+                    <TextBlock x:Name="TopScreenTitle" Text="Dashboard &amp; Assistant" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{StaticResource TextPrimaryBrush}"/>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                        <Border x:Name="LockdownBanner" Visibility="Collapsed" Background="#7F1D1D" CornerRadius="8" Padding="10,4" Margin="0,0,12,0">
-                            <TextBlock Text="LOCKDOWN ACTIVE — REMOTE PAUSED" Foreground="White" FontWeight="Bold" FontSize="11"/>
+                        <Border x:Name="LockdownBanner" Visibility="Collapsed" Background="#3B1217" BorderBrush="{StaticResource DangerRedBrush}" BorderThickness="1" CornerRadius="6" Padding="10,4" Margin="0,0,10,0">
+                            <TextBlock Text="LOCKDOWN ACTIVE — REMOTE BLOCKED" Foreground="#FFD6D6" FontWeight="Bold" FontSize="11"/>
                         </Border>
-                        <Button x:Name="BtnPauseRemote" Content="Pause Remote Access" Style="{StaticResource SecondaryButton}" Padding="12,6" Margin="0,0,10,0" Click="BtnPauseRemote_Click"/>
-                        <Button Content="Minimize to Tray" Style="{StaticResource SecondaryButton}" Padding="12,6" Click="BtnMinimizeTray_Click"/>
+                        <Button x:Name="BtnPauseRemote" Content="Pause Remote" Style="{StaticResource SecondaryButton}" Padding="12,6" Margin="0,0,8,0" Click="BtnPauseRemote_Click"/>
+                        <Button Content="Hide to Tray" Style="{StaticResource SecondaryButton}" Padding="12,6" Click="BtnMinimizeTray_Click"/>
                     </StackPanel>
                 </Grid>
             </Border>
 
             <!-- SCREEN HOST -->
-            <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="26,22">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="24,20">
                 <Grid>
 
-                    <!-- SCREEN 1: WELCOME -->
-                    <StackPanel x:Name="ScreenWelcome" Visibility="Collapsed">
-                        <Border Style="{StaticResource GlassCard}">
-                            <StackPanel>
-                                <TextBlock Text="Welcome to Project J.A.R.V.I.S." FontSize="26" FontWeight="Bold" Foreground="{StaticResource ElectricCyanBrush}"/>
-                                <TextBlock Text="Your private, encrypted, local-first personal AI operating ecosystem connecting your OnePlus 13 and Windows laptop." FontSize="14" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,8,0,16" TextWrapping="Wrap"/>
-                                <WrapPanel>
-                                    <Button Content="Pair OnePlus 13 Now" Style="{StaticResource PrimaryButton}" Margin="0,0,10,0" Click="GoToPairing_Click"/>
-                                    <Button Content="Open Assistant" Style="{StaticResource SecondaryButton}" Click="GoToAssistant_Click"/>
-                                </WrapPanel>
-                            </StackPanel>
-                        </Border>
-
-                        <Border Style="{StaticResource GlassCard}">
-                            <StackPanel>
-                                <TextBlock Text="Detected Laptop Hardware (Live Inspection)" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,10"/>
-                                <TextBlock x:Name="WelcomeHardwareText" FontFamily="Consolas" FontSize="12.5" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap"/>
-                            </StackPanel>
-                        </Border>
-                    </StackPanel>
-
-                    <!-- SCREEN 2: DEVICE PAIRING -->
-                    <StackPanel x:Name="ScreenPairing" Visibility="Collapsed">
-                        <Border Style="{StaticResource GlassCard}">
+                    <!-- SCREEN: DASHBOARD & ASSISTANT (TOP: DEVICE BRIDGE + ASSISTANT | BOTTOM: QUICK ACTIONS + RECENT ACTIVITY) -->
+                    <StackPanel x:Name="ScreenAssistant" Visibility="Visible">
+                        <!-- SIGNATURE CENTERPIECE: PHONE <-> LAPTOP DEVICE BRIDGE -->
+                        <Border Style="{StaticResource ConsoleCard}">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="260"/>
+                                    <ColumnDefinition Width="170"/>
+                                    <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <StackPanel Grid.Column="0" Margin="0,0,20,0">
-                                    <TextBlock Text="Secure Device Pairing (QR + Mutual Approval)" FontSize="20" FontWeight="Bold" Foreground="{StaticResource ElectricCyanBrush}"/>
-                                    <TextBlock Text="Scan this QR code from JARVIS on your OnePlus 13, or enter the 6-digit one-time pairing code. Both devices exchange ECDSA/ECDH cryptographic identities and require explicit approval." Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,8,0,16"/>
-                                    <Border Background="#0A1020" BorderBrush="{StaticResource GlassBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="14" Margin="0,0,0,14">
-                                        <StackPanel>
-                                            <TextBlock Text="ONE-TIME PAIRING CODE (EXPIRES IN 3 MIN)" FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}"/>
-                                            <TextBlock x:Name="PairingCodeText" Text="------" FontSize="32" FontWeight="Bold" Foreground="{StaticResource ElectricCyanBrush}" Margin="0,4,0,6"/>
-                                            <TextBlock x:Name="PairingEndpointsText" Text="Detecting LAN &amp; WireGuard/Tailscale endpoints..." FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap"/>
-                                        </StackPanel>
-                                    </Border>
-                                    <Button Content="Generate Fresh Pairing QR &amp; Code" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Click="BtnGeneratePairing_Click"/>
+
+                                <!-- Phone Tile -->
+                                <Border Grid.Column="0" Background="#0E151D" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="14">
+                                    <StackPanel>
+                                        <DockPanel>
+                                            <TextBlock x:Name="BridgePhoneName" Text="No Phone Paired" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}"/>
+                                            <Border x:Name="BridgePhoneBadge" DockPanel.Dock="Right" Background="#1E293B" CornerRadius="5" Padding="7,2" HorizontalAlignment="Right">
+                                                <TextBlock x:Name="BridgePhoneBadgeText" Text="UNPAIRED" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                            </Border>
+                                        </DockPanel>
+                                        <TextBlock x:Name="BridgePhoneMeta" Text="Android • Battery: -- • Last seen: Never" FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Geometric Connection Line & Pulse -->
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                    <Canvas x:Name="BridgeCanvas" Width="150" Height="28"/>
+                                    <TextBlock x:Name="BridgeLinkLabel" Text="UNPAIRED" FontFamily="Consolas" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextSecondaryBrush}" HorizontalAlignment="Center" Margin="0,2,0,0"/>
                                 </StackPanel>
-                                <Border Grid.Column="1" Background="White" CornerRadius="12" Padding="12" VerticalAlignment="Center" HorizontalAlignment="Center">
-                                    <Image x:Name="PairingQrImage" Width="220" Height="220"/>
+
+                                <!-- Laptop Tile -->
+                                <Border Grid.Column="2" Background="#0E151D" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="14">
+                                    <StackPanel>
+                                        <DockPanel>
+                                            <TextBlock x:Name="BridgeLaptopName" Text="Windows Laptop" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}"/>
+                                            <Border x:Name="BridgeLaptopBadge" DockPanel.Dock="Right" Background="#14332C" CornerRadius="5" Padding="7,2" HorizontalAlignment="Right">
+                                                <TextBlock x:Name="BridgeLaptopBadgeText" Text="ONLINE" FontSize="10" FontWeight="Bold" Foreground="{StaticResource AccentTealBrush}"/>
+                                            </Border>
+                                        </DockPanel>
+                                        <TextBlock x:Name="BridgeLaptopMeta" Text="LAN: -- • Battery: --" FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
                                 </Border>
                             </Grid>
                         </Border>
-                    </StackPanel>
 
-                    <!-- SCREEN 3: ASSISTANT DASHBOARD -->
-                    <StackPanel x:Name="ScreenAssistant" Visibility="Visible">
-                        <Border Style="{StaticResource GlassCard}">
+                        <!-- ASSISTANT CONSOLE -->
+                        <Border Style="{StaticResource ConsoleCard}">
                             <StackPanel>
-                                <Grid Margin="0,0,0,12">
+                                <DockPanel Margin="0,0,0,10">
                                     <StackPanel>
-                                        <TextBlock Text="JARVIS Command Console" FontSize="20" FontWeight="Bold" Foreground="{StaticResource ElectricCyanBrush}"/>
-                                        <TextBlock Text="Supports English, Hindi &amp; Hinglish • Local-first Ollama + Typed Command Registry" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                        <TextBlock Text="Assistant Console" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}"/>
+                                        <TextBlock Text="Local-first Ollama + Typed Command Registry (English, Hindi &amp; Hinglish)" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}"/>
                                     </StackPanel>
-                                    <!-- Animated Waveform Canvas -->
-                                    <Canvas x:Name="WaveformCanvas" Width="180" Height="36" HorizontalAlignment="Right" VerticalAlignment="Center"/>
-                                </Grid>
+                                    <TextBlock x:Name="CommandDeliveryStatus" DockPanel.Dock="Right" Text="READY" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource AccentTealBrush}" VerticalAlignment="Center"/>
+                                </DockPanel>
 
-                                <Border Background="#090E1A" BorderBrush="{StaticResource GlassBorderBrush}" BorderThickness="1" CornerRadius="10" Height="280" Padding="14" Margin="0,0,0,12">
+                                <Border Background="#0B1016" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Height="210" Padding="12" Margin="0,0,0,10">
                                     <ScrollViewer x:Name="ChatScroll" VerticalScrollBarVisibility="Auto">
-                                        <TextBlock x:Name="AssistantTranscriptText" FontSize="13.5" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="AssistantTranscriptText" FontSize="13" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap"/>
                                     </ScrollViewer>
                                 </Border>
 
@@ -149,28 +150,91 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBox x:Name="TxtCommandInput" Background="#0A1020" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource GlassBorderBrush}" Padding="12,10" FontSize="13.5" CaretBrush="{StaticResource ElectricCyanBrush}" KeyDown="TxtCommandInput_KeyDown"/>
-                                    <Button Grid.Column="1" Content="Execute" Style="{StaticResource PrimaryButton}" Margin="10,0,0,0" Click="BtnExecuteCommand_Click"/>
+                                    <TextBox x:Name="TxtCommandInput" Background="#0B1016" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}" Padding="12,9" FontSize="13" CaretBrush="{StaticResource AccentTealBrush}" KeyDown="TxtCommandInput_KeyDown"/>
+                                    <Button Grid.Column="1" Content="Run Command" Style="{StaticResource PrimaryButton}" Margin="10,0,0,0" Click="BtnExecuteCommand_Click"/>
                                 </Grid>
+                            </StackPanel>
+                        </Border>
 
-                                <WrapPanel Margin="0,12,0,0">
-                                    <Button Content="Laptop Battery?" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="QuickCmd_Click" Tag="Jarvis, laptop ki battery kitni hai?"/>
-                                    <Button Content="Open Chrome" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="QuickCmd_Click" Tag="Jarvis, mere laptop par Chrome kholo."/>
-                                    <Button Content="Where is Phone?" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="QuickCmd_Click" Tag="Jarvis, mera phone kahan hai?"/>
-                                    <Button Content="Create Note" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="QuickCmd_Click" Tag="Jarvis, mere laptop par ek document create karo."/>
-                                    <Button Content="Storage Status" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="QuickCmd_Click" Tag="Jarvis, laptop storage status batao"/>
-                                </WrapPanel>
+                        <!-- BOTTOM ROW: QUICK ACTIONS + RECENT ACTIVITY -->
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="14"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <Border Grid.Column="0" Style="{StaticResource ConsoleCard}">
+                                <StackPanel>
+                                    <TextBlock Text="Quick Actions" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                                    <WrapPanel>
+                                        <Button Content="Laptop Battery" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="QuickCmd_Click" Tag="Jarvis, laptop ki battery kitni hai?"/>
+                                        <Button Content="Open Chrome" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="QuickCmd_Click" Tag="Jarvis, mere laptop par Chrome kholo."/>
+                                        <Button Content="Locate Phone" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="QuickCmd_Click" Tag="Jarvis, mera phone kahan hai?"/>
+                                        <Button Content="Storage Status" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="QuickCmd_Click" Tag="Jarvis, laptop storage status batao"/>
+                                        <Button Content="Create Note" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="QuickCmd_Click" Tag="Jarvis, mere laptop par ek document create karo."/>
+                                        <Button Content="Pair Device" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="GoToPairing_Click"/>
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Grid.Column="2" Style="{StaticResource ConsoleCard}">
+                                <StackPanel>
+                                    <DockPanel Margin="0,0,0,8">
+                                        <TextBlock Text="Recent Activity" FontSize="14" FontWeight="SemiBold"/>
+                                        <Button DockPanel.Dock="Right" Content="View All" Style="{StaticResource SecondaryButton}" Padding="10,4" FontSize="11" Click="GoToHistory_Click"/>
+                                    </DockPanel>
+                                    <ListBox x:Name="DashboardRecentList" Background="#0B1016" Foreground="{StaticResource TextSecondaryBrush}" BorderBrush="{StaticResource BorderBrush}" Height="116" FontFamily="Consolas" FontSize="11"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                    </StackPanel>
+
+                    <!-- SCREEN: HARDWARE READINESS -->
+                    <StackPanel x:Name="ScreenWelcome" Visibility="Collapsed">
+                        <Border Style="{StaticResource ConsoleCard}">
+                            <StackPanel>
+                                <TextBlock Text="Hardware Readiness &amp; Local AI Profile" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource AccentTealBrush}"/>
+                                <TextBlock Text="Detected live from this Windows device. JARVIS selects local Ollama models automatically based on available RAM and GPU." FontSize="13" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,6,0,14" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="WelcomeHardwareText" FontFamily="Consolas" FontSize="12.5" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
                     </StackPanel>
 
-                    <!-- SCREEN 4: DEVICE CONNECTION MANAGER -->
+                    <!-- SCREEN: DEVICE PAIRING -->
+                    <StackPanel x:Name="ScreenPairing" Visibility="Collapsed">
+                        <Border Style="{StaticResource ConsoleCard}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="250"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,20,0">
+                                    <TextBlock Text="Device Pairing (QR + Mutual Approval)" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource AccentTealBrush}"/>
+                                    <TextBlock Text="Scan this QR code from JARVIS on your Android phone, or enter the IP and 6-digit one-time code manually. Codes expire after 3 minutes and require explicit approval on this laptop." Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,6,0,14"/>
+                                    <Border Background="#0B1016" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,0,12">
+                                        <StackPanel>
+                                            <TextBlock Text="ONE-TIME PAIRING CODE (3 MIN EXPIRY)" FontSize="10" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                            <TextBlock x:Name="PairingCodeText" Text="------" FontFamily="Consolas" FontSize="30" FontWeight="Bold" Foreground="{StaticResource AccentTealBrush}" Margin="0,4,0,6"/>
+                                            <TextBlock x:Name="PairingEndpointsText" FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Button Content="Generate Fresh Pairing QR &amp; Code" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Click="BtnGeneratePairing_Click"/>
+                                </StackPanel>
+                                <Border Grid.Column="1" Background="White" CornerRadius="10" Padding="10" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                    <Image x:Name="PairingQrImage" Width="210" Height="210"/>
+                                </Border>
+                            </Grid>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- SCREEN: CONNECTION MANAGER -->
                     <StackPanel x:Name="ScreenConnections" Visibility="Collapsed">
-                        <Border Style="{StaticResource GlassCard}">
+                        <Border Style="{StaticResource ConsoleCard}">
                             <StackPanel>
-                                <TextBlock Text="Cross-Device Encrypted Mesh Connections" FontSize="18" FontWeight="Bold" Foreground="{StaticResource ElectricCyanBrush}" Margin="0,0,0,10"/>
-                                <TextBlock x:Name="ConnEndpointsSummary" FontSize="13" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,14" TextWrapping="Wrap"/>
-                                <ListBox x:Name="PairedDevicesList" Background="#0A1020" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource GlassBorderBrush}" Height="220" Margin="0,0,0,12"/>
+                                <TextBlock Text="Paired Devices &amp; Network Endpoints" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource AccentTealBrush}" Margin="0,0,0,8"/>
+                                <TextBlock x:Name="ConnEndpointsSummary" FontFamily="Consolas" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,12" TextWrapping="Wrap"/>
+                                <ListBox x:Name="PairedDevicesList" Background="#0B1016" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}" Height="220" FontFamily="Consolas" FontSize="12" Margin="0,0,0,12"/>
                                 <WrapPanel>
                                     <Button Content="Refresh Devices" Style="{StaticResource SecondaryButton}" Margin="0,0,10,0" Click="BtnRefreshDevices_Click"/>
                                     <Button Content="Revoke Selected Device" Style="{StaticResource DangerButton}" Click="BtnRevokeDevice_Click"/>
@@ -179,37 +243,35 @@
                         </Border>
                     </StackPanel>
 
-                    <!-- SCREEN 5: LOCATION & FIND MY DEVICES -->
+                    <!-- SCREEN: LOCATION & FIND MY -->
                     <StackPanel x:Name="ScreenLocation" Visibility="Collapsed">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="16"/>
+                                <ColumnDefinition Width="14"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
 
-                            <!-- OnePlus 13 Card -->
-                            <Border Grid.Column="0" Style="{StaticResource GlassCard}">
+                            <Border Grid.Column="0" Style="{StaticResource ConsoleCard}">
                                 <StackPanel>
-                                    <TextBlock Text="OnePlus 13 (Android 16)" FontSize="18" FontWeight="Bold" Foreground="{StaticResource ElectricCyanBrush}"/>
-                                    <TextBlock x:Name="PhoneFindMyDetails" Text="Status: Waiting for paired OnePlus 13 location..." Foreground="{StaticResource TextSecondaryBrush}" Margin="0,10,0,14" TextWrapping="Wrap"/>
+                                    <TextBlock Text="Paired Android Phone" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource AccentTealBrush}"/>
+                                    <TextBlock x:Name="PhoneFindMyDetails" Text="Waiting for paired phone location..." FontFamily="Consolas" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,10,0,14" TextWrapping="Wrap"/>
                                     <WrapPanel>
                                         <Button Content="Locate Now" Style="{StaticResource PrimaryButton}" Margin="0,0,8,8" Click="BtnLocatePhone_Click"/>
-                                        <Button Content="Open on Map" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="BtnMapPhone_Click"/>
+                                        <Button Content="Open Map" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="BtnMapPhone_Click"/>
                                         <Button Content="Ring Phone" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="BtnRingPhone_Click"/>
                                         <Button Content="Lock Phone" Style="{StaticResource DangerButton}" Margin="0,0,8,8" Click="BtnLockPhone_Click"/>
                                     </WrapPanel>
                                 </StackPanel>
                             </Border>
 
-                            <!-- Windows Laptop Card -->
-                            <Border Grid.Column="2" Style="{StaticResource GlassCard}">
+                            <Border Grid.Column="2" Style="{StaticResource ConsoleCard}">
                                 <StackPanel>
-                                    <TextBlock x:Name="LaptopCardTitle" Text="Windows Laptop" FontSize="18" FontWeight="Bold" Foreground="{StaticResource ElectricCyanBrush}"/>
-                                    <TextBlock x:Name="LaptopFindMyDetails" Text="Click 'Locate Now' to query Windows Location API..." Foreground="{StaticResource TextSecondaryBrush}" Margin="0,10,0,14" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="LaptopCardTitle" Text="Windows Laptop" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource AccentTealBrush}"/>
+                                    <TextBlock x:Name="LaptopFindMyDetails" Text="Click 'Locate Now' to query Windows Location API." FontFamily="Consolas" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,10,0,14" TextWrapping="Wrap"/>
                                     <WrapPanel>
                                         <Button Content="Locate Now" Style="{StaticResource PrimaryButton}" Margin="0,0,8,8" Click="BtnLocateLaptop_Click"/>
-                                        <Button Content="Open on Map" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="BtnMapLaptop_Click"/>
+                                        <Button Content="Open Map" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="BtnMapLaptop_Click"/>
                                         <Button Content="Ring Laptop" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="BtnRingLaptop_Click"/>
                                         <Button Content="Lock Windows" Style="{StaticResource DangerButton}" Margin="0,0,8,8" Click="BtnLockLaptop_Click"/>
                                     </WrapPanel>
@@ -217,37 +279,38 @@
                             </Border>
                         </Grid>
 
-                        <Border Style="{StaticResource GlassCard}">
+                        <Border Style="{StaticResource ConsoleCard}">
                             <StackPanel>
-                                <TextBlock Text="Lost Device Mode &amp; Privacy Controls" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8"/>
-                                <TextBlock Text="Location coordinates are encrypted in transit and at rest with Windows DPAPI. JARVIS never fabricates GPS coordinates and never activates microphones or cameras silently." Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                                <TextBlock Text="Lost Device Mode &amp; Location Privacy" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                <TextBlock x:Name="LostModeExplanationText" Text="Activating Lost Device Mode immediately revokes active remote sessions while keeping the last known location and timestamp visible. You can still view the map, lock devices, or delete history." Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,12"/>
                                 <WrapPanel>
-                                    <CheckBox x:Name="ChkPauseLocation" Content="Pause Laptop Location Sharing" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,6,20,0" Checked="ChkPauseLocation_Changed" Unchecked="ChkPauseLocation_Changed"/>
-                                    <Button Content="Delete Location History" Style="{StaticResource DangerButton}" Click="BtnDeleteLocationHistory_Click"/>
+                                    <CheckBox x:Name="ChkLostDeviceMode" Content="Enable Lost Device Mode (Revokes Remote Sessions)" Foreground="{StaticResource WarningAmberBrush}" Margin="0,6,20,8" Click="ChkLostDeviceMode_Click"/>
+                                    <CheckBox x:Name="ChkPauseLocation" Content="Pause Laptop Location Sharing (Persisted)" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,6,20,8" Click="ChkPauseLocation_Changed"/>
+                                    <Button Content="Delete Location History..." Style="{StaticResource DangerButton}" Click="BtnDeleteLocationHistory_Click"/>
                                 </WrapPanel>
                             </StackPanel>
                         </Border>
                     </StackPanel>
 
-                    <!-- SCREEN 6: REMOTE PHONE CONTROL -->
+                    <!-- SCREEN: REMOTE PHONE CONTROL -->
                     <StackPanel x:Name="ScreenRemoteControl" Visibility="Collapsed">
-                        <Border Style="{StaticResource GlassCard}">
+                        <Border Style="{StaticResource ConsoleCard}">
                             <StackPanel>
-                                <TextBlock Text="Laptop → OnePlus 13 Remote Control" FontSize="18" FontWeight="Bold" Foreground="{StaticResource ElectricCyanBrush}" Margin="0,0,0,8"/>
-                                <TextBlock Text="Send explicit, root-free, Android-native commands to your paired OnePlus 13 over the encrypted mesh tunnel." Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,14"/>
-                                <WrapPanel Margin="0,0,0,14">
-                                    <Button Content="Check Phone Battery" Style="{StaticResource PrimaryButton}" Margin="0,0,8,8" Click="BtnPhoneBattery_Click"/>
-                                    <Button Content="Request Notification Summaries" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="BtnPhoneNotifications_Click"/>
+                                <TextBlock Text="Laptop → Phone Remote Control" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource AccentTealBrush}" Margin="0,0,0,6"/>
+                                <TextBlock Text="Commands are sent over the encrypted WebSocket tunnel. Delivery status distinguishes Sent from Confirmed." Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,12"/>
+                                <WrapPanel Margin="0,0,0,12">
+                                    <Button Content="Check Battery" Style="{StaticResource PrimaryButton}" Margin="0,0,8,8" Click="BtnPhoneBattery_Click"/>
+                                    <Button Content="Locate Phone" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="BtnLocatePhone_Click"/>
                                     <Button Content="Ring Phone" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="BtnRingPhone_Click"/>
                                     <Button Content="Lock Phone" Style="{StaticResource DangerButton}" Margin="0,0,8,8" Click="BtnLockPhone_Click"/>
                                 </WrapPanel>
-                                <TextBlock Text="Send Authorized Notification to OnePlus 13:" FontSize="12.5" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,6"/>
+                                <TextBlock Text="Send Authorized Notification to Phone:" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,6"/>
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBox x:Name="TxtPhoneNotifyMessage" Background="#0A1020" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource GlassBorderBrush}" Padding="10,8"/>
+                                    <TextBox x:Name="TxtPhoneNotifyMessage" Background="#0B1016" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}" Padding="10,8"/>
                                     <Button Grid.Column="1" Content="Send Notification" Style="{StaticResource PrimaryButton}" Margin="10,0,0,0" Click="BtnSendPhoneNotification_Click"/>
                                 </Grid>
                                 <TextBlock x:Name="RemotePhoneResultText" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,12,0,0" TextWrapping="Wrap"/>
@@ -255,76 +318,77 @@
                         </Border>
                     </StackPanel>
 
-                    <!-- SCREEN 7: SECURE FILE SHARING -->
+                    <!-- SCREEN: SECURE FILE SHARING -->
                     <StackPanel x:Name="ScreenFiles" Visibility="Collapsed">
-                        <Border Style="{StaticResource GlassCard}">
+                        <Border Style="{StaticResource ConsoleCard}">
                             <StackPanel>
-                                <TextBlock Text="Secure Encrypted File Sharing (Allowlisted Folders Only)" FontSize="18" FontWeight="Bold" Foreground="{StaticResource ElectricCyanBrush}" Margin="0,0,0,8"/>
-                                <TextBlock Text="All transfers use AES-256-GCM chunk encryption and SHA-256 hash verification. Unrestricted filesystem access is permanently blocked." Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,12" TextWrapping="Wrap"/>
+                                <TextBlock Text="Secure File Sharing &amp; Offline Index" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource AccentTealBrush}" Margin="0,0,0,6"/>
+                                <TextBlock Text="Only explicitly allowlisted folders are indexed or accessible. All transfers verify SHA-256 integrity." Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,12" TextWrapping="Wrap"/>
                                 <TextBlock x:Name="AllowedFoldersText" FontFamily="Consolas" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,14"/>
                                 <Button Content="Verify SHA-256 of a Local File" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Click="BtnHashFile_Click"/>
-                                <TextBlock x:Name="FileHashResultText" FontFamily="Consolas" FontSize="12" Foreground="{StaticResource ElectricCyanBrush}" Margin="0,10,0,0" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="FileHashResultText" FontFamily="Consolas" FontSize="12" Foreground="{StaticResource AccentTealBrush}" Margin="0,10,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
                     </StackPanel>
 
-                    <!-- SCREEN 8: AI MODEL MANAGER -->
+                    <!-- SCREEN: LOCAL AI MODELS -->
                     <StackPanel x:Name="ScreenAiModels" Visibility="Collapsed">
-                        <Border Style="{StaticResource GlassCard}">
+                        <Border Style="{StaticResource ConsoleCard}">
                             <StackPanel>
-                                <TextBlock Text="Local-First AI Model Manager (Ollama)" FontSize="18" FontWeight="Bold" Foreground="{StaticResource ElectricCyanBrush}" Margin="0,0,0,8"/>
-                                <TextBlock x:Name="AiHardwareRecommendationText" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,14" TextWrapping="Wrap"/>
+                                <TextBlock Text="Local-First AI Model Manager (Ollama)" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource AccentTealBrush}" Margin="0,0,0,6"/>
+                                <TextBlock x:Name="AiHardwareRecommendationText" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,12" TextWrapping="Wrap"/>
                                 <WrapPanel Margin="0,0,0,12">
-                                    <Button Content="Check Local Ollama Status" Style="{StaticResource PrimaryButton}" Margin="0,0,10,0" Click="BtnCheckOllama_Click"/>
-                                    <CheckBox x:Name="ChkSpeakResponses" Content="Enable Local Voice TTS" IsChecked="True" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" Checked="ChkSpeakResponses_Changed" Unchecked="ChkSpeakResponses_Changed"/>
+                                    <Button Content="Check Local Ollama Status" Style="{StaticResource PrimaryButton}" Margin="0,0,12,0" Click="BtnCheckOllama_Click"/>
+                                    <CheckBox x:Name="ChkSpeakResponses" Content="Speak Responses Locally (Persisted)" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" Click="ChkSpeakResponses_Changed"/>
                                 </WrapPanel>
-                                <TextBlock x:Name="OllamaStatusText" Foreground="{StaticResource TextPrimaryBrush}" FontFamily="Consolas" FontSize="12.5" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="OllamaStatusText" Foreground="{StaticResource TextPrimaryBrush}" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
                     </StackPanel>
 
-                    <!-- SCREEN 9: SECURITY CENTRE -->
+                    <!-- SCREEN: SECURITY CENTRE -->
                     <StackPanel x:Name="ScreenSecurity" Visibility="Collapsed">
-                        <Border Style="{StaticResource GlassCard}">
+                        <Border Style="{StaticResource ConsoleCard}">
                             <StackPanel>
-                                <TextBlock Text="Cybersecurity Centre &amp; Permission Categories" FontSize="18" FontWeight="Bold" Foreground="{StaticResource ElectricCyanBrush}" Margin="0,0,0,10"/>
-                                <CheckBox x:Name="ChkCatA" Content="Category A: Basic (Voice, AI Chat, Battery, System Status)" IsChecked="True" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,4" Click="PermissionToggle_Click"/>
-                                <CheckBox x:Name="ChkCatB" Content="Category B: Device Operations (Allowlisted Apps, Lock, Media, Browser)" IsChecked="True" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,4" Click="PermissionToggle_Click"/>
-                                <CheckBox x:Name="ChkCatC" Content="Category C: Personal Info (Allowlisted Files, Location, Notifications)" IsChecked="True" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,4" Click="PermissionToggle_Click"/>
-                                <CheckBox x:Name="ChkCatD" Content="Category D: Sensitive Actions (Restart, Shutdown, Logout — Always Confirmed)" IsChecked="True" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,4" Click="PermissionToggle_Click"/>
-                                <CheckBox x:Name="ChkAllowScreenshot" Content="Explicit Opt-In: Allow Remote Screenshot Capture" IsChecked="False" Foreground="{StaticResource WarningBrush}" Margin="0,10,0,14" Click="PermissionToggle_Click"/>
+                                <TextBlock Text="Security Centre &amp; Persisted Lockdown" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource AccentTealBrush}" Margin="0,0,0,10"/>
+                                <CheckBox x:Name="ChkCatA" Content="Category A: Basic (Voice, AI Chat, Battery, System Status)" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,4" Click="PermissionToggle_Click"/>
+                                <CheckBox x:Name="ChkCatB" Content="Category B: Device Operations (Allowlisted Apps, Lock, Media, Browser)" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,4" Click="PermissionToggle_Click"/>
+                                <CheckBox x:Name="ChkCatC" Content="Category C: Personal Info (Allowlisted Files, Location, Notifications)" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,4" Click="PermissionToggle_Click"/>
+                                <CheckBox x:Name="ChkCatD" Content="Category D: Sensitive Actions (Restart, Shutdown, Logout — Confirmed)" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,4" Click="PermissionToggle_Click"/>
+                                <CheckBox x:Name="ChkAllowScreenshot" Content="Explicit Opt-In: Allow Remote Screenshot Capture" Foreground="{StaticResource WarningAmberBrush}" Margin="0,10,0,14" Click="PermissionToggle_Click"/>
 
+                                <TextBlock Text="Emergency Lockdown persists across restarts, revokes all sessions, closes live connections, and requires Windows OS owner verification to restore." Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,12"/>
                                 <WrapPanel>
                                     <Button Content="Trigger Emergency Lockdown" Style="{StaticResource DangerButton}" Margin="0,0,10,0" Click="BtnLockdown_Click"/>
-                                    <Button Content="Restore from Lockdown (Owner Auth)" Style="{StaticResource PrimaryButton}" Click="BtnRestoreLockdown_Click"/>
+                                    <Button Content="Restore Access (Windows Owner Auth)" Style="{StaticResource PrimaryButton}" Click="BtnRestoreLockdown_Click"/>
                                 </WrapPanel>
                             </StackPanel>
                         </Border>
                     </StackPanel>
 
-                    <!-- SCREEN 10: PRIVACY SETTINGS -->
+                    <!-- SCREEN: PRIVACY & DATA -->
                     <StackPanel x:Name="ScreenPrivacy" Visibility="Collapsed">
-                        <Border Style="{StaticResource GlassCard}">
+                        <Border Style="{StaticResource ConsoleCard}">
                             <StackPanel>
-                                <TextBlock Text="Privacy Controls &amp; Data Deletion" FontSize="18" FontWeight="Bold" Foreground="{StaticResource ElectricCyanBrush}" Margin="0,0,0,10"/>
-                                <CheckBox x:Name="ChkAutoStart" Content="Start JARVIS Companion automatically when I sign in to Windows (Explicit Consent)" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,4,0,14" Click="ChkAutoStart_Click"/>
+                                <TextBlock Text="Privacy Controls &amp; Data Deletion" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource AccentTealBrush}" Margin="0,0,0,10"/>
+                                <CheckBox x:Name="ChkAutoStart" Content="Start JARVIS Companion automatically when I sign in to Windows" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,4,0,14" Click="ChkAutoStart_Click"/>
                                 <WrapPanel>
-                                    <Button Content="Delete All Location History" Style="{StaticResource DangerButton}" Margin="0,0,10,0" Click="BtnDeleteLocationHistory_Click"/>
-                                    <Button Content="Delete All Local AI Memory" Style="{StaticResource DangerButton}" Click="BtnDeleteMemory_Click"/>
+                                    <Button Content="Delete All Location History..." Style="{StaticResource DangerButton}" Margin="0,0,10,0" Click="BtnDeleteLocationHistory_Click"/>
+                                    <Button Content="Delete All Local AI Memory..." Style="{StaticResource DangerButton}" Click="BtnDeleteMemory_Click"/>
                                 </WrapPanel>
                             </StackPanel>
                         </Border>
                     </StackPanel>
 
-                    <!-- SCREEN 11: ACTIVITY HISTORY -->
+                    <!-- SCREEN: ACTIVITY HISTORY -->
                     <StackPanel x:Name="ScreenHistory" Visibility="Collapsed">
-                        <Border Style="{StaticResource GlassCard}">
+                        <Border Style="{StaticResource ConsoleCard}">
                             <StackPanel>
-                                <Grid Margin="0,0,0,10">
-                                    <TextBlock Text="Security &amp; Activity Audit Log" FontSize="18" FontWeight="Bold" Foreground="{StaticResource ElectricCyanBrush}"/>
-                                    <Button Content="Refresh Log" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Right" Padding="12,5" Click="BtnRefreshHistory_Click"/>
-                                </Grid>
-                                <ListBox x:Name="ActivityHistoryList" Background="#0A1020" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource GlassBorderBrush}" Height="460" FontFamily="Consolas" FontSize="12"/>
+                                <DockPanel Margin="0,0,0,10">
+                                    <TextBlock Text="Security &amp; Activity Audit History" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource AccentTealBrush}"/>
+                                    <Button DockPanel.Dock="Right" Content="Refresh" Style="{StaticResource SecondaryButton}" Padding="12,5" Click="BtnRefreshHistory_Click"/>
+                                </DockPanel>
+                                <ListBox x:Name="ActivityHistoryList" Background="#0B1016" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}" Height="460" FontFamily="Consolas" FontSize="12"/>
                             </StackPanel>
                         </Border>
                     </StackPanel>

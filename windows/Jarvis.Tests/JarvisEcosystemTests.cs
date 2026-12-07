@@ -243,4 +243,88 @@ public sealed class JarvisEcosystemTests : IDisposable
         Assert.Equal(1, snap.TotalFiles);
         Assert.Contains(snap.Files, f => f.FileName == "Resume_Updated.pdf" && f.FolderAlias == "documents");
     }
+
+    [Fact]
+    public void AccessControl_LockdownPersistsAcrossRestart_BlocksSessions_AndRequiresOwnerVerification()
+    {
+        bool allowOwnerAuth = false;
+        var aclBeforeRestart = new AccessControlEngine(_secretStore, _ => allowOwnerAuth);
+        aclBeforeRestart.TriggerEmergencyLockdown("Owner triggered lockdown test");
+        Assert.True(aclBeforeRestart.IsLockdownActive);
+
+        // Simulate full app restart by instantiating a brand-new AccessControlEngine against the same DPAPI store
+        var aclAfterRestart = new AccessControlEngine(_secretStore, _ => allowOwnerAuth);
+        Assert.True(aclAfterRestart.IsLockdownActive);
+        Assert.True(aclAfterRestart.IsRemoteAccessPaused);
+
+        // Registering a new session must fail while lockdown is active
+        Assert.Throws<UnauthorizedAccessException>(() =>
+            aclAfterRestart.RegisterSession(new ActiveSession("s2", "oneplus-13", new byte[32], DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddHours(1), ConnectionState.ConnectedLocally)));
+
+        // Remote commands blocked; local commands preserved
+        Assert.False(aclAfterRestart.AuthorizeCommand(new CommandRequest("c1", "system.battery", new()), isRemoteRequest: true).Allowed);
+        Assert.True(aclAfterRestart.AuthorizeCommand(new CommandRequest("c2", "system.battery", new()), isRemoteRequest: false).Allowed);
+
+        // Denied owner verification cannot clear lockdown
+        Assert.False(aclAfterRestart.RestoreFromLockdown());
+        Assert.True(aclAfterRestart.IsLockdownActive);
+
+        // Approved OS owner verification clears lockdown and persists the cleared state
+        allowOwnerAuth = true;
+        Assert.True(aclAfterRestart.RestoreFromLockdown());
+        Assert.False(aclAfterRestart.IsLockdownActive);
+
+        var aclAfterRestoreRestart = new AccessControlEngine(_secretStore, _ => false);
+        Assert.False(aclAfterRestoreRestart.IsLockdownActive);
+    }
+
+    [Fact]
+    public async Task LocationService_PausePersistsAcrossRestart()
+    {
+        var svc1 = new WindowsLocationService("win-test", "TestLaptop", _database, _secretStore)
+        {
+            IsLocationSharingPaused = true
+        };
+        Assert.True(svc1.IsLocationSharingPaused);
+
+        // Simulate restart
+        var svc2 = new WindowsLocationService("win-test", "TestLaptop", _database, _secretStore);
+        Assert.True(svc2.IsLocationSharingPaused);
+
+        var report = await svc2.GetCurrentLocationAsync();
+        Assert.Equal(LocationStatus.Paused, report.Status);
+        Assert.Null(report.Latitude);
+    }
+
+    [Fact]
+    public async Task OtaReleaseManager_SelectsHighestVersionNotNewestTimestamp_AndVerifiesSignature()
+    {
+        string otaDir = Path.Combine(_tempDir, "ota");
+        Directory.CreateDirectory(otaDir);
+
+        string higherPath = Path.Combine(otaDir, "JARVIS-Android-1.6.0-signed.apk");
+        string lowerNewerPath = Path.Combine(otaDir, "JARVIS-Android-1.4.0-signed.apk");
+        File.WriteAllText(higherPath, "APK-1.6.0-BINARY");
+        File.SetLastWriteTimeUtc(higherPath, DateTime.UtcNow.AddHours(-2));
+        File.WriteAllText(lowerNewerPath, "APK-1.4.0-BINARY");
+        File.SetLastWriteTimeUtc(lowerNewerPath, DateTime.UtcNow); // Newer timestamp, lower version!
+
+        var keys = CryptoEngine.GenerateDeviceKeyPair();
+        var mgr = new OtaReleaseManager([otaDir]);
+        var manifest = await mgr.GetSignedLatestManifestAsync(keys.SigningPrivateKeyPkcs8);
+
+        Assert.NotNull(manifest);
+        Assert.Equal("1.6.0", manifest!.VersionName);
+        Assert.Equal(10600, manifest.VersionCode);
+        Assert.True(OtaReleaseManager.VerifyManifestSignature(manifest, keys.SigningPublicKeySpki));
+
+        // Tampered manifest must fail signature verification
+        var tampered = manifest with { VersionName = "9.9.9" };
+        Assert.False(OtaReleaseManager.VerifyManifestSignature(tampered, keys.SigningPublicKeySpki));
+
+        // Exact artifact lookup by ID
+        var artifact = await mgr.FindArtifactByIdAsync(manifest.ArtifactId);
+        Assert.NotNull(artifact);
+        Assert.Equal("JARVIS-Android-1.6.0-signed.apk", artifact!.Name);
+    }
 }

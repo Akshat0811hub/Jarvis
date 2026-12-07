@@ -33,3 +33,10 @@ powershell -ExecutionPolicy Bypass -File networking\harden-firewall.ps1
 ## 4. Local-First AI (Ollama)
 1. Install Ollama on Windows: `winget install Ollama.Ollama`
 2. Pull the model recommended by JARVIS's Hardware Detector (e.g., on 16 GB RAM laptops: `ollama pull llama3.2:3b`).
+
+## 5. Upgrade Order for Existing Installs (v1.5.0 → v1.6.0+ Secured OTA)
+Because v1.6.0 introduces authenticated, laptop-signed OTA release manifests (`/api/v1/ota/latest` and `/api/v1/ota/download/{artifactId}` requiring a valid paired session):
+1. **Update Windows Companion first** (`scripts\Install-JARVIS-Windows.ps1`). Existing pairing records, DPAPI keys, and local SQLite data remain compatible.
+2. **Install Android `v1.6.0` once** via APK or USB (`scripts\Install-JARVIS-Android-ADB.ps1`).
+3. All future Android releases (`v1.7.0+`) can be pulled directly inside the app via **More → Connections, Tailscale & Signed OTA** with full ECDSA manifest, package identity, signing certificate, version, and SHA-256 verification.
+

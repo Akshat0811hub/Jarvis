@@ -43,7 +43,7 @@ object HinglishCommandRouter {
         // ChatGPT with prompt: "chatgpt open krke uske andr ... likh do"
         if (lower.contains("chatgpt") || lower.contains("chat gpt")) {
             val cleaned = text
-                .replace(Regex("(?i)(hey\\s+)?jarvis|chat\\s*gpt|open\\s*(kar|kr|kro|karke|krke|karo)?|kholo|khol\\s*ke|uske\\s*(andar|andr|mein|me)|likh\\s*(do|de|dena)?|type\\s*(kar|kr|kro)?|pucho|ask|on\\s*(my\\s*)?laptop"), " ")
+                .replace(Regex("(?i)(hey\\s+)?jarvis|chat\\s*gpt|open\\s*(karke|krke|karo|kro|kar|kr)?|kholo|khol\\s*ke|uske\\s*(andar|andr|mein|me)|likh\\s*(dena|do|de)?|type\\s*(karo|kro|kar|kr)?|pucho|\\bask\\b|on\\s*(my\\s*)?laptop"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim(' ', ',', '.', ':')
             return RoutedIntent(

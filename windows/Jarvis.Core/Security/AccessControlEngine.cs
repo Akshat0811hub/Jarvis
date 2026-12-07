@@ -1,14 +1,21 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using Jarvis.Core.Models;
 
 namespace Jarvis.Core.Security;
 
 /// <summary>
 /// Enforces Category A/B/C/D permission policies, explicit confirmation tokens for sensitive actions,
-/// device revocation, session expiration, and Emergency Lockdown ("Jarvis, lockdown").
+/// device revocation, session expiration, and PERSISTED Emergency Lockdown ("Jarvis, lockdown").
 /// </summary>
 public sealed class AccessControlEngine
 {
+    private const string LockdownSecretKey = "jarvis_lockdown_state_v1";
+    private const string SettingsSecretKey = "jarvis_acl_settings_v1";
+
+    private readonly DpapiSecretStore? _secretStore;
+    private readonly Func<string, bool> _ownerVerifier;
+
     private readonly ConcurrentDictionary<PermissionCategory, bool> _categoryPermissions = new()
     {
         [PermissionCategory.CategoryA_Basic] = true,
@@ -35,13 +42,13 @@ public sealed class AccessControlEngine
         ["app.close"] = PermissionCategory.CategoryB_DeviceOperations,
         ["app.switch"] = PermissionCategory.CategoryB_DeviceOperations,
         ["device.lock"] = PermissionCategory.CategoryB_DeviceOperations,
+        ["device.unlock"] = PermissionCategory.CategoryB_DeviceOperations,
         ["device.ring"] = PermissionCategory.CategoryB_DeviceOperations,
         ["media.control"] = PermissionCategory.CategoryB_DeviceOperations,
         ["media.volume"] = PermissionCategory.CategoryB_DeviceOperations,
         ["browser.open_url"] = PermissionCategory.CategoryB_DeviceOperations,
         ["browser.search"] = PermissionCategory.CategoryB_DeviceOperations,
         ["browser.chatgpt"] = PermissionCategory.CategoryB_DeviceOperations,
-        ["device.unlock"] = PermissionCategory.CategoryB_DeviceOperations,
         ["notify.send"] = PermissionCategory.CategoryB_DeviceOperations,
         ["workflow.execute"] = PermissionCategory.CategoryB_DeviceOperations,
 
@@ -67,13 +74,88 @@ public sealed class AccessControlEngine
         ["security.revoke_device"] = PermissionCategory.CategoryD_SensitiveActions
     };
 
+    private sealed record PersistedLockdownState(bool IsActive, string? Reason, DateTimeOffset? ActivatedAtUtc);
+    private sealed record PersistedAclSettings(bool CatA, bool CatB, bool CatC, bool CatD, bool AllowScreenshot, bool SpeakResponses);
+
     public bool IsLockdownActive { get; private set; }
+    public string? LockdownReason { get; private set; }
     public bool IsRemoteAccessPaused { get; set; }
-    public bool AllowScreenshotCapture { get; set; } = false; // Explicit opt-in required
+    public bool AllowScreenshotCapture { get; set; } = false;
+    public bool SpeakResponsesPreference { get; set; } = true;
     public DateTimeOffset? LockdownActivatedAtUtc { get; private set; }
     public string? OwnerUnlockPinHash { get; private set; }
 
     public event Action<string>? OnLockdownTriggered;
+    public event Action? OnAllSessionsRevoked;
+
+    public AccessControlEngine(
+        DpapiSecretStore? secretStore = null,
+        Func<string, bool>? ownerVerifier = null)
+    {
+        _secretStore = secretStore;
+        _ownerVerifier = ownerVerifier ?? WindowsOwnerAuth.VerifyLocalOwner;
+        LoadPersistedState();
+    }
+
+    private void LoadPersistedState()
+    {
+        if (_secretStore is null) return;
+        try
+        {
+            string? lockJson = _secretStore.LoadStringSecret(LockdownSecretKey);
+            if (!string.IsNullOrWhiteSpace(lockJson))
+            {
+                var state = JsonSerializer.Deserialize<PersistedLockdownState>(lockJson);
+                if (state is not null && state.IsActive)
+                {
+                    IsLockdownActive = true;
+                    IsRemoteAccessPaused = true;
+                    LockdownReason = state.Reason ?? "Persisted Emergency Lockdown";
+                    LockdownActivatedAtUtc = state.ActivatedAtUtc;
+                }
+            }
+        }
+        catch { }
+
+        try
+        {
+            string? cfgJson = _secretStore.LoadStringSecret(SettingsSecretKey);
+            if (!string.IsNullOrWhiteSpace(cfgJson))
+            {
+                var cfg = JsonSerializer.Deserialize<PersistedAclSettings>(cfgJson);
+                if (cfg is not null)
+                {
+                    _categoryPermissions[PermissionCategory.CategoryA_Basic] = cfg.CatA;
+                    _categoryPermissions[PermissionCategory.CategoryB_DeviceOperations] = cfg.CatB;
+                    _categoryPermissions[PermissionCategory.CategoryC_PersonalInformation] = cfg.CatC;
+                    _categoryPermissions[PermissionCategory.CategoryD_SensitiveActions] = cfg.CatD;
+                    AllowScreenshotCapture = cfg.AllowScreenshot;
+                    SpeakResponsesPreference = cfg.SpeakResponses;
+                }
+            }
+        }
+        catch { }
+    }
+
+    private void PersistLockdownState()
+    {
+        if (_secretStore is null) return;
+        var state = new PersistedLockdownState(IsLockdownActive, LockdownReason, LockdownActivatedAtUtc);
+        _secretStore.SaveStringSecret(LockdownSecretKey, JsonSerializer.Serialize(state));
+    }
+
+    public void SaveSettings()
+    {
+        if (_secretStore is null) return;
+        var cfg = new PersistedAclSettings(
+            CatA: IsCategoryEnabled(PermissionCategory.CategoryA_Basic),
+            CatB: IsCategoryEnabled(PermissionCategory.CategoryB_DeviceOperations),
+            CatC: IsCategoryEnabled(PermissionCategory.CategoryC_PersonalInformation),
+            CatD: IsCategoryEnabled(PermissionCategory.CategoryD_SensitiveActions),
+            AllowScreenshot: AllowScreenshotCapture,
+            SpeakResponses: SpeakResponsesPreference);
+        _secretStore.SaveStringSecret(SettingsSecretKey, JsonSerializer.Serialize(cfg));
+    }
 
     public bool IsKnownCommand(string action) => CommandRegistry.ContainsKey(action);
 
@@ -90,6 +172,7 @@ public sealed class AccessControlEngine
     public void SetCategoryEnabled(PermissionCategory category, bool enabled)
     {
         _categoryPermissions[category] = enabled;
+        SaveSettings();
     }
 
     public void SetOwnerUnlockPin(string pin)
@@ -101,6 +184,8 @@ public sealed class AccessControlEngine
 
     public void RegisterSession(ActiveSession session)
     {
+        if (IsLockdownActive)
+            throw new UnauthorizedAccessException("Cannot register a remote session while Emergency Lockdown is active.");
         _activeSessions[session.SessionId] = session;
     }
 
@@ -135,11 +220,9 @@ public sealed class AccessControlEngine
     public void RevokeAllSessions()
     {
         _activeSessions.Clear();
+        OnAllSessionsRevoked?.Invoke();
     }
 
-    /// <summary>
-    /// Evaluates whether a command may proceed right now.
-    /// </summary>
     public (bool Allowed, bool RequiresConfirmation, string? ConfirmationToken, string Reason) AuthorizeCommand(
         CommandRequest request,
         bool isRemoteRequest)
@@ -147,12 +230,11 @@ public sealed class AccessControlEngine
         if (!IsKnownCommand(request.Action))
             return (false, false, null, $"Denied: '{request.Action}' is not an authorized JARVIS command.");
 
-        // Emergency lockdown is always permitted
         if (request.Action.Equals("security.lockdown", StringComparison.OrdinalIgnoreCase))
             return (true, false, null, "Emergency lockdown authorized.");
 
         if (isRemoteRequest && IsLockdownActive)
-            return (false, false, null, "Access denied: JARVIS Emergency Lockdown is active. Owner re-authentication required.");
+            return (false, false, null, "Access denied: JARVIS Emergency Lockdown is active. Local owner verification required.");
 
         if (isRemoteRequest && IsRemoteAccessPaused)
             return (false, false, null, "Access denied: Remote access is currently paused on this Windows device.");
@@ -162,9 +244,8 @@ public sealed class AccessControlEngine
             return (false, false, null, $"Denied: Permission category '{category}' is disabled by user.");
 
         if (request.Action.Equals("screen.capture", StringComparison.OrdinalIgnoreCase) && !AllowScreenshotCapture)
-            return (false, false, null, "Denied: Screenshot capture requires explicit permission to be enabled in Security Centre.");
+            return (false, false, null, "Denied: Screenshot capture requires explicit permission in Security Centre.");
 
-        // Category D always requires explicit confirmation with a short-lived token
         if (category == PermissionCategory.CategoryD_SensitiveActions)
         {
             if (request.UserConfirmed && !string.IsNullOrWhiteSpace(request.ConfirmationToken))
@@ -194,19 +275,25 @@ public sealed class AccessControlEngine
 
     /// <summary>
     /// Emergency command: "Jarvis, lockdown."
-    /// Stops pending automation, revokes active sessions, pauses remote control, preserves local functionality.
+    /// Persists across restarts, revokes all sessions, closes live sockets, pauses remote access, preserves local features.
     /// </summary>
     public void TriggerEmergencyLockdown(string reason)
     {
         IsLockdownActive = true;
         IsRemoteAccessPaused = true;
+        LockdownReason = reason;
         LockdownActivatedAtUtc = DateTimeOffset.UtcNow;
         _pendingConfirmations.Clear();
+        PersistLockdownState();
         RevokeAllSessions();
         OnLockdownTriggered?.Invoke(reason);
     }
 
-    public bool RestoreFromLockdown(string? ownerPin)
+    /// <summary>
+    /// Restores remote access ONLY after OS-backed local owner verification (Windows Credential UI / PIN).
+    /// Paired devices must establish a fresh authenticated session after restore.
+    /// </summary>
+    public bool RestoreFromLockdown(string? ownerPin = null)
     {
         if (!IsLockdownActive) return true;
 
@@ -217,10 +304,17 @@ public sealed class AccessControlEngine
             if (!string.Equals(suppliedHash, OwnerUnlockPinHash, StringComparison.Ordinal))
                 return false;
         }
+        else
+        {
+            bool verified = _ownerVerifier("Verify your Windows account identity to clear JARVIS Emergency Lockdown and allow new remote sessions.");
+            if (!verified) return false;
+        }
 
         IsLockdownActive = false;
         IsRemoteAccessPaused = false;
+        LockdownReason = null;
         LockdownActivatedAtUtc = null;
+        PersistLockdownState();
         return true;
     }
 }

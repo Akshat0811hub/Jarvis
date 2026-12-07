@@ -1,4 +1,5 @@
 using Jarvis.Core.Models;
+using Jarvis.Core.Security;
 using Jarvis.Core.Storage;
 using Jarvis.Core.SystemIntel;
 using Windows.Devices.Geolocation;
@@ -7,24 +8,41 @@ namespace Jarvis.Core.Location;
 
 /// <summary>
 /// Collects real Windows laptop location using Windows.Devices.Geolocation.Geolocator.
-/// Never fabricates GPS coordinates — honestly reports Available, Approximate, PermissionDenied,
-/// Unavailable, Paused, or OfflineCached.
+/// Persists location-sharing pause state across restarts and never fabricates GPS coordinates.
 /// </summary>
 public sealed class WindowsLocationService
 {
+    private const string PauseKey = "jarvis_location_paused_v1";
     private readonly string _deviceId;
     private readonly string _deviceName;
     private readonly JarvisDatabase _database;
+    private readonly DpapiSecretStore? _secretStore;
+    private bool _isLocationSharingPaused;
 
-    public bool IsLocationSharingPaused { get; set; }
+    public bool IsLocationSharingPaused
+    {
+        get => _isLocationSharingPaused;
+        set
+        {
+            _isLocationSharingPaused = value;
+            _secretStore?.SaveStringSecret(PauseKey, value ? "1" : "0");
+        }
+    }
+
     public int RetentionDays { get; set; } = 7;
     public DeviceLocationReport? LastKnownLocation { get; private set; }
 
-    public WindowsLocationService(string deviceId, string deviceName, JarvisDatabase database)
+    public WindowsLocationService(
+        string deviceId,
+        string deviceName,
+        JarvisDatabase database,
+        DpapiSecretStore? secretStore = null)
     {
         _deviceId = deviceId;
         _deviceName = deviceName;
         _database = database;
+        _secretStore = secretStore;
+        _isLocationSharingPaused = _secretStore?.LoadStringSecret(PauseKey) == "1";
         LastKnownLocation = _database.GetLocationHistory(deviceId, 1).FirstOrDefault();
     }
 
