@@ -3,7 +3,6 @@ package com.jarvis.ecosystem
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.KeyguardManager
-import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -17,17 +16,10 @@ import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
-import com.jarvis.ecosystem.location.PhoneLocationEngine
-import com.jarvis.ecosystem.network.JarvisMeshClient
-import com.jarvis.ecosystem.security.SecureVault
 import com.jarvis.ecosystem.service.JarvisConnectionService
-import com.jarvis.ecosystem.service.JarvisDeviceAdminReceiver
-import com.jarvis.ecosystem.service.JarvisNotificationListener
-import com.jarvis.ecosystem.service.PhoneAssistantActions
-import com.jarvis.ecosystem.service.PhoneRingController
+import com.jarvis.ecosystem.service.JarvisRuntime
 import com.jarvis.ecosystem.ui.JarvisApp
 import com.jarvis.ecosystem.ui.theme.JarvisTheme
 import kotlinx.coroutines.Dispatchers
@@ -39,10 +31,8 @@ import kotlin.math.sqrt
 
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
-    private lateinit var vault: SecureVault
-    private lateinit var meshClient: JarvisMeshClient
-    private lateinit var locationEngine: PhoneLocationEngine
     private var tts: TextToSpeech? = null
+    private var launchedViaVoiceAssistant = false
 
     private var pendingVoiceResult: ((Result<String>) -> Unit)? = null
     private var pendingOwnerAuthCallback: ((Boolean) -> Unit)? = null
@@ -87,145 +77,24 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        vault = SecureVault(applicationContext)
-        meshClient = JarvisMeshClient(vault)
-        locationEngine = PhoneLocationEngine(applicationContext, vault.localIdentity.deviceId, vault.localIdentity.deviceName, vault)
-        tts = TextToSpeech(this, this)
+        // Service-owned runtime: MainActivity observes it and NEVER tears down the WebSocket onDestroy
+        JarvisRuntime.ensureInitialized(applicationContext)
+        JarvisConnectionService.start(applicationContext)
 
-        meshClient.onIncomingLaptopCommand = { cmd ->
-            if (!vault.isLockdownActive()) {
-                when (cmd.action) {
-                    "system.battery", "system.status" -> {
-                        val (pct, chg) = locationEngine.getBatteryInfo()
-                        val msg = "${vault.localIdentity.deviceName} battery is ${pct ?: "?"}% (${if (chg == true) "Charging" else "On Battery"})."
-                        meshClient.sendCommandResponseOverWebSocket(cmd.commandId, true, msg)
-                    }
-                    "device.ring" -> {
-                        PhoneRingController.ringOnce(applicationContext)
-                        meshClient.sendCommandResponseOverWebSocket(cmd.commandId, true, "Ringing ${vault.localIdentity.deviceName}.")
-                    }
-                    "device.lock" -> {
-                        val ok = JarvisDeviceAdminReceiver.lockPhoneIfAuthorized(applicationContext)
-                        val msg = if (ok) "Locked ${vault.localIdentity.deviceName}." else "Enable J.A.R.V.I.S. Device Admin on phone to allow remote lock."
-                        meshClient.sendCommandResponseOverWebSocket(cmd.commandId, ok, msg)
-                    }
-                    "location.get" -> lifecycleScope.launch {
-                        val loc = locationEngine.captureCurrentLocation()
-                        meshClient.pushLocationUpdate(loc)
-                        val msg = "Phone location (${loc.status}): ${loc.latitude ?: "N/A"}, ${loc.longitude ?: "N/A"}."
-                        meshClient.sendCommandResponseOverWebSocket(cmd.commandId, loc.latitude != null, msg)
-                    }
-                    "notify.summaries" -> {
-                        val notes = JarvisNotificationListener.recentSummaries.take(5)
-                        val msg = if (notes.isEmpty()) "No permitted recent notifications on phone." else "Recent phone notifications:\n" + notes.joinToString("\n• ", prefix = "• ")
-                        meshClient.sendCommandResponseOverWebSocket(cmd.commandId, true, msg)
-                    }
-                    "call.answer" -> {
-                        val (ok, msg) = PhoneAssistantActions.answerIncomingCall(applicationContext)
-                        meshClient.sendCommandResponseOverWebSocket(cmd.commandId, ok, msg)
-                    }
-                    "call.decline" -> {
-                        val (ok, msg) = PhoneAssistantActions.declineCall(applicationContext)
-                        meshClient.sendCommandResponseOverWebSocket(cmd.commandId, ok, msg)
-                    }
-                    "call.place" -> {
-                        val (ok, msg) = PhoneAssistantActions.callContact(applicationContext, cmd.parameters["target"] ?: "")
-                        meshClient.sendCommandResponseOverWebSocket(cmd.commandId, ok, msg)
-                    }
-                    "message.send" -> {
-                        val (ok, msg) = PhoneAssistantActions.sendMessage(
-                            applicationContext,
-                            cmd.parameters["recipient"] ?: "",
-                            cmd.parameters["message"] ?: "",
-                            cmd.parameters["whatsapp"] == "true"
-                        )
-                        meshClient.sendCommandResponseOverWebSocket(cmd.commandId, ok, msg)
-                    }
-                    "youtube.play" -> {
-                        val (ok, msg) = PhoneAssistantActions.playOnYouTube(applicationContext, cmd.parameters["query"] ?: "")
-                        meshClient.sendCommandResponseOverWebSocket(cmd.commandId, ok, msg)
-                    }
-                    "maps.route" -> {
-                        val (ok, msg) = PhoneAssistantActions.navigateTo(applicationContext, cmd.parameters["destination"] ?: "")
-                        meshClient.sendCommandResponseOverWebSocket(cmd.commandId, ok, msg)
-                    }
-                    "calendar.create" -> {
-                        val (ok, msg) = PhoneAssistantActions.createCalendarEvent(applicationContext, cmd.parameters["title"] ?: "Blocked Time")
-                        meshClient.sendCommandResponseOverWebSocket(cmd.commandId, ok, msg)
-                    }
-                    "app.open" -> {
-                        val alias = cmd.parameters["app"]?.lowercase()?.trim() ?: ""
-                        val candidates = when (alias) {
-                            "whatsapp" -> listOf("com.whatsapp", "com.whatsapp.w4b")
-                            "youtube" -> listOf("com.google.android.youtube")
-                            "instagram" -> listOf("com.instagram.android")
-                            "chrome" -> listOf("com.android.chrome")
-                            "maps" -> listOf("com.google.android.apps.maps")
-                            "gmail" -> listOf("com.google.android.gm")
-                            "telegram" -> listOf("org.telegram.messenger")
-                            "spotify" -> listOf("com.spotify.music")
-                            "settings" -> listOf("com.android.settings")
-                            else -> emptyList()
-                        }
-                        runOnUiThread {
-                            val launch = candidates.firstNotNullOfOrNull { packageManager.getLaunchIntentForPackage(it) }
-                            if (launch != null) {
-                                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                runCatching { startActivity(launch) }
-                                val pi = android.app.PendingIntent.getActivity(
-                                    this,
-                                    alias.hashCode(),
-                                    launch,
-                                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
-                                )
-                                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                                val notif = NotificationCompat.Builder(this, JarvisConnectionService.ALERTS_CHANNEL_ID)
-                                    .setContentTitle("J.A.R.V.I.S. Opening $alias")
-                                    .setContentText("Tap here if Android kept $alias in background")
-                                    .setSmallIcon(android.R.drawable.ic_media_play)
-                                    .setPriority(NotificationCompat.PRIORITY_HIGH)
-                                    .setContentIntent(pi)
-                                    .setAutoCancel(true)
-                                    .build()
-                                nm.notify(alias.hashCode(), notif)
-                                meshClient.sendCommandResponseOverWebSocket(cmd.commandId, true, "Opened $alias on ${vault.localIdentity.deviceName}.")
-                            } else {
-                                meshClient.sendCommandResponseOverWebSocket(cmd.commandId, false, "'$alias' is not installed on ${vault.localIdentity.deviceName}.")
-                            }
-                        }
-                    }
-                    "notify.send" -> {
-                        val title = cmd.parameters["title"] ?: "J.A.R.V.I.S. Laptop"
-                        val msg = cmd.parameters["message"] ?: ""
-                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                        val notif = NotificationCompat.Builder(this, JarvisConnectionService.ALERTS_CHANNEL_ID)
-                            .setContentTitle(title)
-                            .setContentText(msg)
-                            .setSmallIcon(android.R.drawable.ic_dialog_info)
-                            .setPriority(NotificationCompat.PRIORITY_HIGH)
-                            .setAutoCancel(true)
-                            .build()
-                        nm.notify((System.currentTimeMillis() % 10000).toInt(), notif)
-                        meshClient.sendCommandResponseOverWebSocket(cmd.commandId, true, "Notification delivered to ${vault.localIdentity.deviceName}.")
-                    }
-                    else -> {
-                        meshClient.sendCommandResponseOverWebSocket(cmd.commandId, false, "Phone does not support action '${cmd.action}'.")
-                    }
-                }
-            }
-        }
+        tts = TextToSpeech(this, this)
+        launchedViaVoiceAssistant = intent?.action == Intent.ACTION_VOICE_COMMAND || intent?.action == Intent.ACTION_ASSIST
 
         requestCorePermissions()
-        startVisibleForegroundService()
 
         setContent {
             JarvisTheme {
                 JarvisApp(
-                    vault = vault,
-                    meshClient = meshClient,
-                    locationEngine = locationEngine,
+                    vault = JarvisRuntime.vault,
+                    meshClient = JarvisRuntime.meshClient,
+                    locationEngine = JarvisRuntime.locationEngine,
+                    launchedViaVoiceAssistant = launchedViaVoiceAssistant,
                     onSpeak = { text ->
-                        if (vault.isSpeakResponsesEnabled()) {
+                        if (JarvisRuntime.vault.isSpeakResponsesEnabled()) {
                             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis-tts")
                         }
                     },
@@ -238,10 +107,16 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == Intent.ACTION_VOICE_COMMAND || intent.action == Intent.ACTION_ASSIST) {
+            launchedViaVoiceAssistant = true
+        }
+    }
+
     private fun requestCorePermissions() {
         val perms = mutableListOf(
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION,
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.READ_CONTACTS,
             Manifest.permission.CALL_PHONE,
@@ -260,13 +135,6 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         } else {
             pendingCameraPermissionCallback = cb
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-        }
-    }
-
-    private fun startVisibleForegroundService() {
-        runCatching {
-            val svc = Intent(this, JarvisConnectionService::class.java)
-            ContextCompat.startForegroundService(this, svc)
         }
     }
 
@@ -290,9 +158,6 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    /**
-     * OS-backed local owner verification (Device PIN / Pattern / Fingerprint / Face via KeyguardManager).
-     */
     @Suppress("DEPRECATION")
     private fun launchOsOwnerVerification(reason: String, callback: (Boolean) -> Unit) {
         val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
@@ -312,11 +177,6 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    /**
-     * Opt-in on-device 1-second microphone calibration check using AudioRecord.
-     * Computes local RMS signal level strictly on-device, discards raw PCM audio immediately,
-     * and stores only a deletable calibration timestamp/summary in SecureVault.
-     */
     @SuppressLint("MissingPermission")
     private fun runOnDeviceMicCalibration(callback: (Result<String>) -> Unit) {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -348,7 +208,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     }
                     val rms = sqrt(sumSq / read).toInt()
                     val summary = "Calibrated on-device at ${Instant.now().toString().take(19)}Z (RMS=$rms, raw audio discarded)"
-                    vault.saveVoiceCalibrationSummary(summary)
+                    JarvisRuntime.vault.saveVoiceCalibrationSummary(summary)
                     summary
                 } finally {
                     recorder.release()
@@ -366,7 +226,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         tts?.shutdown()
-        meshClient.disconnect()
+        // IMPORTANT: Do NOT call meshClient.disconnect() here!
+        // JarvisConnectionService owns the live WebSocket tunnel across screen lock and Activity recreation.
         super.onDestroy()
     }
 }

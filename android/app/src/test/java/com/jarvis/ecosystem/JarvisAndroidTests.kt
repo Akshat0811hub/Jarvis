@@ -9,6 +9,7 @@ import com.jarvis.ecosystem.pairing.QrParseResult
 import com.jarvis.ecosystem.security.JarvisCryptoEngine
 import com.jarvis.ecosystem.security.OtaReleaseManifest
 import com.jarvis.ecosystem.security.OtaVerifier
+import com.jarvis.ecosystem.service.NotificationDeliveryPolicy
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.Instant
@@ -176,5 +177,42 @@ class JarvisAndroidTests {
         assertFalse(OtaVerifier.verifyManifestSignature(signed.copy(versionCode = 99999), pubB64))
         assertTrue(OtaVerifier.isUpdateNewer(10600, 10500L))
         assertFalse(OtaVerifier.isUpdateNewer(10500, 10500L))
+    }
+
+    @Test
+    fun notificationDeliveryPolicy_distinguishesPermissionBlockedExpiredAndPosted() {
+        val (sDenied, _) = NotificationDeliveryPolicy.evaluate(
+            runtimePermissionGranted = false,
+            appNotificationsEnabled = true,
+            channelEnabled = true,
+            expiresAtUtc = null
+        )
+        assertEquals("Permission blocked", sDenied)
+
+        val (sChannelMuted, _) = NotificationDeliveryPolicy.evaluate(
+            runtimePermissionGranted = true,
+            appNotificationsEnabled = true,
+            channelEnabled = false,
+            expiresAtUtc = null
+        )
+        assertEquals("Permission blocked", sChannelMuted)
+
+        val past = Instant.now().minusSeconds(60).toString()
+        val (sExpired, _) = NotificationDeliveryPolicy.evaluate(
+            runtimePermissionGranted = true,
+            appNotificationsEnabled = true,
+            channelEnabled = true,
+            expiresAtUtc = past
+        )
+        assertEquals("Expired", sExpired)
+
+        val future = Instant.now().plusSeconds(300).toString()
+        val (sOk, _) = NotificationDeliveryPolicy.evaluate(
+            runtimePermissionGranted = true,
+            appNotificationsEnabled = true,
+            channelEnabled = true,
+            expiresAtUtc = future
+        )
+        assertEquals("Posted on phone", sOk)
     }
 }

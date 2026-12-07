@@ -18,6 +18,17 @@ using Microsoft.Extensions.Logging;
 
 namespace Jarvis.Core.Networking;
 
+public sealed record NotificationDeliveryItem(
+    string AlertId,
+    string PeerDeviceId,
+    string Title,
+    string Message,
+    string Category,
+    DateTimeOffset CreatedUtc,
+    DateTimeOffset ExpiresUtc,
+    string Status, // Queued, Sent, Posted on phone, Permission blocked, Expired, Failed, Cancelled
+    string StatusDetail);
+
 /// <summary>
 /// Encrypted cross-device mesh server powered by Kestrel (works on LAN + Tailscale/WireGuard
 /// as a standard Windows user with ZERO admin/URLACL requirements).
@@ -42,6 +53,7 @@ public sealed class JarvisMeshServer : IDisposable
     private readonly ConcurrentDictionary<string, DeviceLocationReport> _peerLocations = new();
     private readonly ConcurrentDictionary<string, DeviceStatusSnapshot> _peerStatuses = new();
     private readonly ConcurrentDictionary<string, FileTransferState> _activeTransfers = new();
+    private readonly ConcurrentDictionary<string, NotificationDeliveryItem> _alertTimeline = new();
 
     public int Port { get; }
     public PairingOffer? ActivePairingOffer { get; private set; }
@@ -52,6 +64,7 @@ public sealed class JarvisMeshServer : IDisposable
     public event Action<DeviceLocationReport>? OnPeerLocationUpdated;
     public event Action<DeviceStatusSnapshot>? OnPeerStatusUpdated;
     public event Action<string, CommandResponse>? OnPeerCommandResponse;
+    public event Action<NotificationDeliveryItem>? OnNotificationTimelineUpdated;
     public event Action<string>? OnServerLog;
 
     private sealed class FileTransferState
@@ -472,6 +485,7 @@ public sealed class JarvisMeshServer : IDisposable
                 var peerResp = JsonSerializer.Deserialize<CommandResponse>(plaintextJson);
                 if (peerResp is not null)
                 {
+                    UpdateAlertStatusFromPeerResponse(peerResp);
                     _database.LogActivity(peer.DeviceName, "phone.response", PermissionCategory.CategoryB_DeviceOperations, peerResp.Success, peerResp.Message);
                     OnPeerCommandResponse?.Invoke(peer.DeviceName, peerResp);
                 }
@@ -562,6 +576,9 @@ public sealed class JarvisMeshServer : IDisposable
         var connState = IsTailscaleOrWireGuardAddress(remoteIp) ? ConnectionState.ConnectedRemotely : ConnectionState.ConnectedLocally;
         UpdatePeerState(connState, $"Live encrypted tunnel established with {deviceId}");
 
+        // Flush any non-expired queued notifications as soon as the phone tunnel comes online
+        _ = Task.Run(() => FlushQueuedNotificationsAsync(deviceId));
+
         byte[] buffer = new byte[1024 * 256];
         try
         {
@@ -585,8 +602,152 @@ public sealed class JarvisMeshServer : IDisposable
         catch { }
         finally
         {
-            _connectedSockets.TryRemove(deviceId, out _);
-            UpdatePeerState(ConnectionState.Offline, $"Peer {deviceId} disconnected");
+            // Only remove if this socket is still the active socket for deviceId (prevents stale-socket race)
+            if (_connectedSockets.TryGetValue(deviceId, out var current) && ReferenceEquals(current, ws))
+            {
+                _connectedSockets.TryRemove(deviceId, out _);
+                UpdatePeerState(ConnectionState.Offline, $"Peer {deviceId} disconnected");
+            }
+        }
+    }
+
+    public IReadOnlyList<NotificationDeliveryItem> GetNotificationTimeline()
+    {
+        var now = DateTimeOffset.UtcNow;
+        foreach (var kv in _alertTimeline)
+        {
+            if (kv.Value.Status == "Queued" && now > kv.Value.ExpiresUtc)
+            {
+                var expired = kv.Value with { Status = "Expired", StatusDetail = $"Expired at {kv.Value.ExpiresUtc.ToLocalTime():HH:mm:ss} before phone reconnected." };
+                _alertTimeline[kv.Key] = expired;
+            }
+        }
+        return _alertTimeline.Values.OrderByDescending(x => x.CreatedUtc).Take(40).ToList();
+    }
+
+    public async Task<NotificationDeliveryItem> QueueOrSendNotificationAsync(
+        string peerDeviceId,
+        string title,
+        string message,
+        string category = "Alert",
+        int expiryMinutes = 15,
+        string? explicitAlertId = null)
+    {
+        string alertId = string.IsNullOrWhiteSpace(explicitAlertId) ? $"alert-{Guid.NewGuid():N}" : explicitAlertId.Trim();
+        if (_alertTimeline.TryGetValue(alertId, out var existing) && existing.Status is "Queued" or "Sent" or "Posted on phone")
+        {
+            return existing; // Stable-ID duplicate prevention
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var expires = now.AddMinutes(Math.Clamp(expiryMinutes, 1, 120));
+        var item = new NotificationDeliveryItem(
+            AlertId: alertId,
+            PeerDeviceId: peerDeviceId,
+            Title: title,
+            Message: message,
+            Category: category,
+            CreatedUtc: now,
+            ExpiresUtc: expires,
+            Status: "Queued",
+            StatusDetail: $"Queued until {expires.ToLocalTime():HH:mm:ss} (waiting for live phone tunnel).");
+
+        _alertTimeline[alertId] = item;
+
+        if (_connectedSockets.TryGetValue(peerDeviceId, out var ws) && ws.State == WebSocketState.Open)
+        {
+            var sent = await DispatchAlertNowAsync(item);
+            return sent;
+        }
+
+        OnNotificationTimelineUpdated?.Invoke(item);
+        return item;
+    }
+
+    public bool CancelQueuedNotification(string alertId)
+    {
+        if (_alertTimeline.TryGetValue(alertId, out var item) && item.Status == "Queued")
+        {
+            var cancelled = item with { Status = "Cancelled", StatusDetail = "Cancelled by owner before delivery." };
+            _alertTimeline[alertId] = cancelled;
+            OnNotificationTimelineUpdated?.Invoke(cancelled);
+            return true;
+        }
+        return false;
+    }
+
+    public async Task FlushQueuedNotificationsAsync(string peerDeviceId)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var pending = _alertTimeline.Values
+            .Where(a => a.PeerDeviceId == peerDeviceId && a.Status == "Queued")
+            .OrderBy(a => a.CreatedUtc)
+            .ToList();
+
+        foreach (var item in pending)
+        {
+            if (now > item.ExpiresUtc)
+            {
+                var expired = item with { Status = "Expired", StatusDetail = $"Expired at {item.ExpiresUtc.ToLocalTime():HH:mm:ss}." };
+                _alertTimeline[item.AlertId] = expired;
+                OnNotificationTimelineUpdated?.Invoke(expired);
+                continue;
+            }
+            await DispatchAlertNowAsync(item);
+        }
+    }
+
+    private async Task<NotificationDeliveryItem> DispatchAlertNowAsync(NotificationDeliveryItem item)
+    {
+        var cmd = new CommandRequest(
+            CommandId: item.AlertId,
+            Action: "notify.send",
+            Parameters: new Dictionary<string, string>
+            {
+                ["alertId"] = item.AlertId,
+                ["title"] = item.Title,
+                ["message"] = item.Message,
+                ["category"] = item.Category,
+                ["expiresAtUtc"] = item.ExpiresUtc.ToString("O")
+            });
+
+        bool sent = await SendCommandToPeerAsync(item.PeerDeviceId, cmd);
+        var updated = sent
+            ? item with { Status = "Sent", StatusDetail = "Sent over encrypted WebSocket — awaiting Android confirmation." }
+            : item with { Status = "Queued", StatusDetail = $"Phone offline — queued until {item.ExpiresUtc.ToLocalTime():HH:mm:ss}." };
+
+        _alertTimeline[item.AlertId] = updated;
+        OnNotificationTimelineUpdated?.Invoke(updated);
+        return updated;
+    }
+
+    private void UpdateAlertStatusFromPeerResponse(CommandResponse resp)
+    {
+        string alertId = resp.CommandId;
+        string? deliveryStatus = null;
+        string? detail = resp.Message;
+
+        if (!string.IsNullOrWhiteSpace(resp.DataJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(resp.DataJson);
+                if (doc.RootElement.TryGetProperty("alertId", out var idProp) && !string.IsNullOrWhiteSpace(idProp.GetString()))
+                    alertId = idProp.GetString()!;
+                if (doc.RootElement.TryGetProperty("deliveryStatus", out var stProp))
+                    deliveryStatus = stProp.GetString();
+                if (doc.RootElement.TryGetProperty("reason", out var rProp) && !string.IsNullOrWhiteSpace(rProp.GetString()))
+                    detail = rProp.GetString();
+            }
+            catch { }
+        }
+
+        if (_alertTimeline.TryGetValue(alertId, out var existing))
+        {
+            string finalStatus = deliveryStatus ?? (resp.Success ? "Posted on phone" : "Failed");
+            var updated = existing with { Status = finalStatus, StatusDetail = detail ?? resp.Message };
+            _alertTimeline[alertId] = updated;
+            OnNotificationTimelineUpdated?.Invoke(updated);
         }
     }
 

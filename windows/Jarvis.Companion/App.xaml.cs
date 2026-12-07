@@ -46,7 +46,7 @@ public partial class App : System.Windows.Application
                 evt.Set();
             }
             catch { }
-            Shutdown(0);
+            Environment.Exit(0);
             return;
         }
 

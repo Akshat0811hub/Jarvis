@@ -349,4 +349,32 @@ public sealed class JarvisEcosystemTests : IDisposable
         string emptyResp = await ai.AnalyzeImageAsync("What is this?", "");
         Assert.Contains("No image data", emptyResp, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public async Task NotificationQueue_DeduplicatesCancelsAndEnforcesSessionExpiry()
+    {
+        var acl = new AccessControlEngine(_secretStore, _ => true);
+        // Expired session must be rejected cleanly
+        var expired = new ActiveSession("s-exp", "oneplus-13", new byte[32], DateTimeOffset.UtcNow.AddHours(-2), DateTimeOffset.UtcNow.AddMinutes(-1), ConnectionState.ConnectedLocally);
+        acl.RegisterSession(expired);
+        Assert.Null(acl.ValidateSession("s-exp", "oneplus-13"));
+
+        // Offline notification queue: queues when offline, deduplicates by alertId, supports cancel
+        var identity = new DeviceIdentityManager(_secretStore);
+        var detector = new HardwareDetector();
+        var auto = new DesktopAutomationEngine(acl, _database, detector);
+        var loc = new WindowsLocationService(identity.LocalIdentity.DeviceId, identity.LocalIdentity.DeviceName, _database, _secretStore);
+        var ai = new LocalAiEngine();
+        using var server = new JarvisMeshServer(identity, acl, _database, auto, loc, ai, port: 18443);
+
+        var first = await server.QueueOrSendNotificationAsync("oneplus-13", "Test", "Hello Watch", "Test", expiryMinutes: 10, explicitAlertId: "alert-stable-1");
+        Assert.Equal("Queued", first.Status);
+
+        var dup = await server.QueueOrSendNotificationAsync("oneplus-13", "Test", "Hello Watch", "Test", expiryMinutes: 10, explicitAlertId: "alert-stable-1");
+        Assert.Equal(first.AlertId, dup.AlertId);
+        Assert.Single(server.GetNotificationTimeline());
+
+        Assert.True(server.CancelQueuedNotification("alert-stable-1"));
+        Assert.Equal("Cancelled", server.GetNotificationTimeline().First().Status);
+    }
 }

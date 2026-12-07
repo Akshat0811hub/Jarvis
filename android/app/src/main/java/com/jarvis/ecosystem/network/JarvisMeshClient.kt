@@ -8,7 +8,9 @@ import com.jarvis.ecosystem.security.OtaReleaseManifest
 import com.jarvis.ecosystem.security.OtaVerifier
 import com.jarvis.ecosystem.security.SecureVault
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -20,6 +22,7 @@ import java.time.Instant
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Cross-device encrypted mesh client for Android.
@@ -52,6 +55,37 @@ class JarvisMeshClient(private val vault: SecureVault) {
 
     @Volatile
     private var manualDisconnect = false
+
+    @Volatile
+    var lastFailureReason: String? = null
+        private set
+
+    @Volatile
+    var sessionExpiresAtEpochMs: Long = 0L
+        private set
+
+    private val reconnectLoopRunning = AtomicBoolean(false)
+    private val reconnectTrigger = Channel<Unit>(Channel.CONFLATED)
+
+    val isPaused: Boolean
+        get() = manualDisconnect
+
+    fun isReconnectLoopActive(): Boolean = reconnectLoopRunning.get()
+
+    fun displayStatusLabel(): String = when {
+        vault.isLockdownActive() -> "Lockdown"
+        manualDisconnect -> "Paused"
+        currentState == ConnectionState.ConnectedLocally -> "Connected via LAN"
+        currentState == ConnectionState.ConnectedRemotely -> "Connected via Tailscale"
+        currentState == ConnectionState.Connecting || currentState == ConnectionState.Reconnecting -> "Reconnecting"
+        else -> "Offline"
+    }
+
+    fun triggerImmediateReconnect(reason: String? = null) {
+        if (manualDisconnect || vault.isLockdownActive() || vault.isLostDeviceModeActive()) return
+        if (!reason.isNullOrBlank()) lastFailureReason = reason
+        reconnectTrigger.trySend(Unit)
+    }
 
     fun updateVpnEndpoint(vpnIp: String?): PairedLaptop? {
         val current = vault.loadPairedLaptop() ?: return null
@@ -252,16 +286,24 @@ class JarvisMeshClient(private val vault: SecureVault) {
                     sessionId = sid
                     sessionKey = derivedKey
                     activeEndpoint = "http://$host:${laptop.port}"
+                    val expiresStr = obj.optString("expiresAtUtc", "")
+                    sessionExpiresAtEpochMs = runCatching { Instant.parse(expiresStr).toEpochMilli() }
+                        .getOrElse { System.currentTimeMillis() + 55L * 60L * 1000L }
+                    lastFailureReason = null
                     vault.setLastConnectedUtc(Instant.now().toString())
                     setState(expectedType)
                     openLiveWebSocket(host, laptop.port, sid, laptop)
                     return@withContext expectedType
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                lastFailureReason = "Could not reach $host:${laptop.port} (${e.javaClass.simpleName}: ${e.message?.take(60) ?: "unreachable"})"
                 // Failover to next endpoint (LAN -> Tailscale VPN)
             }
         }
 
+        if (candidates.isEmpty()) {
+            lastFailureReason = "No LAN or Tailscale IP configured for ${laptop.deviceName}."
+        }
         setState(ConnectionState.DeviceUnavailable)
         ConnectionState.DeviceUnavailable
     }
@@ -526,7 +568,11 @@ class JarvisMeshClient(private val vault: SecureVault) {
             http.newCall(req).execute().use { resp ->
                 val respText = resp.body?.string() ?: ""
                 if (!resp.isSuccessful) {
-                    if (resp.code == 401) setState(ConnectionState.AuthRequired)
+                    if (resp.code == 401) {
+                        lastFailureReason = "Session expired on laptop — re-authenticating."
+                        clearActiveTunnel(ConnectionState.AuthRequired, "Session expired (401)")
+                        triggerImmediateReconnect("Session expired (401)")
+                    }
                     return Result.failure(IllegalStateException("Server error (${resp.code}): $respText"))
                 }
                 val replyEnv = jsonToEnvelope(respText)
@@ -540,18 +586,29 @@ class JarvisMeshClient(private val vault: SecureVault) {
     }
 
     private fun openLiveWebSocket(host: String, port: Int, sid: String, laptop: PairedLaptop) {
-        webSocket?.close(1000, "Reconnect")
+        val previous = webSocket
+        webSocket = null
+        previous?.close(1000, "Reconnect")
+
         val req = Request.Builder()
             .url("ws://$host:$port/ws/v1/mesh?sessionId=$sid&deviceId=${vault.localIdentity.deviceId}")
             .build()
-        webSocket = http.newWebSocket(req, object : WebSocketListener() {
+        val created = http.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(ws: WebSocket, response: Response) {
+                if (ws !== webSocket) return
+                lastFailureReason = null
+                vault.setLastConnectedUtc(Instant.now().toString())
+            }
+
             override fun onMessage(ws: WebSocket, text: String) {
+                if (ws !== webSocket) return
                 if (vault.isLockdownActive()) return
                 try {
                     val key = sessionKey ?: return
                     val env = jsonToEnvelope(text)
                     val laptopSignPub = Base64.getDecoder().decode(laptop.signingPublicKeyBase64)
                     val opened = JarvisCryptoEngine.openEnvelope(env, key, laptopSignPub)
+                    vault.setLastConnectedUtc(Instant.now().toString())
                     if (env.messageType == "FileIndexUpdate") {
                         vault.saveOfflineFileIndex(opened)
                         vault.loadOfflineFileIndex()?.let { snap ->
@@ -574,44 +631,97 @@ class JarvisMeshClient(private val vault: SecureVault) {
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                setState(if (vault.isLockdownActive()) ConnectionState.AccessDenied else ConnectionState.Offline)
+                // Ignore callbacks from stale replaced sockets
+                if (ws !== webSocket) return
+                webSocket = null
+                if (vault.isLockdownActive()) {
+                    lastFailureReason = "Blocked by Emergency Lockdown"
+                    setState(ConnectionState.AccessDenied)
+                } else if (manualDisconnect) {
+                    lastFailureReason = "Paused by owner"
+                    setState(ConnectionState.Offline)
+                } else {
+                    lastFailureReason = "Tunnel closed ($code: ${reason.ifBlank { "disconnected" }})"
+                    setState(ConnectionState.Reconnecting)
+                    triggerImmediateReconnect()
+                }
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                setState(if (vault.isLockdownActive()) ConnectionState.AccessDenied else ConnectionState.Reconnecting)
-            }
-        })
-    }
-
-    suspend fun runAutoReconnectLoop() {
-        var backoffMs = 2000L
-        while (true) {
-            if (!manualDisconnect && !vault.isLockdownActive() && !vault.isLostDeviceModeActive() && vault.loadPairedLaptop() != null) {
-                val isConnected = currentState == ConnectionState.ConnectedLocally ||
-                    currentState == ConnectionState.ConnectedRemotely
-                if (!isConnected) {
-                    val next = connectAndAuthenticate()
-                    setState(next)
-                    if (next == ConnectionState.ConnectedLocally || next == ConnectionState.ConnectedRemotely) {
-                        backoffMs = 2000L
-                        runCatching { syncFileIndex() }
-                    } else {
-                        kotlinx.coroutines.delay(backoffMs)
-                        backoffMs = minOf(backoffMs * 2, 30000L)
-                        continue
-                    }
+                // Ignore callbacks from stale replaced sockets
+                if (ws !== webSocket) return
+                webSocket = null
+                if (vault.isLockdownActive()) {
+                    lastFailureReason = "Blocked by Emergency Lockdown"
+                    setState(ConnectionState.AccessDenied)
+                } else if (manualDisconnect) {
+                    lastFailureReason = "Paused by owner"
+                    setState(ConnectionState.Offline)
+                } else {
+                    lastFailureReason = "Socket dropped (${t.javaClass.simpleName}: ${t.message?.take(60) ?: "network lost"})"
+                    setState(ConnectionState.Reconnecting)
+                    triggerImmediateReconnect()
                 }
             }
-            kotlinx.coroutines.delay(5000L)
+        })
+        webSocket = created
+    }
+
+    /**
+     * Single-owner bounded-backoff reconnect loop with proactive session expiry refresh.
+     * Multiple concurrent callers are safely ignored via AtomicBoolean guard.
+     */
+    suspend fun runAutoReconnectLoop() {
+        if (!reconnectLoopRunning.compareAndSet(false, true)) return
+        var backoffMs = 2000L
+        try {
+            while (true) {
+                val canConnect = !manualDisconnect &&
+                    !vault.isLockdownActive() &&
+                    !vault.isLostDeviceModeActive() &&
+                    vault.loadPairedLaptop() != null
+
+                if (canConnect) {
+                    val isConnected = (currentState == ConnectionState.ConnectedLocally ||
+                        currentState == ConnectionState.ConnectedRemotely) && webSocket != null
+                    val nearExpiry = sessionExpiresAtEpochMs > 0L &&
+                        System.currentTimeMillis() >= (sessionExpiresAtEpochMs - 5L * 60L * 1000L)
+
+                    if (!isConnected || nearExpiry) {
+                        if (nearExpiry) lastFailureReason = "Refreshing expiring session..."
+                        val next = connectAndAuthenticate()
+                        setState(next)
+                        if (next == ConnectionState.ConnectedLocally || next == ConnectionState.ConnectedRemotely) {
+                            backoffMs = 2000L
+                            runCatching { syncFileIndex() }
+                        } else {
+                            // Wait bounded backoff, OR wake immediately if network changes / user taps Reconnect
+                            val woken = withTimeoutOrNull(backoffMs) { reconnectTrigger.receive() }
+                            backoffMs = if (woken != null) 2000L else minOf(backoffMs * 2, 30000L)
+                            continue
+                        }
+                    }
+                }
+                withTimeoutOrNull(5000L) { reconnectTrigger.receive() }
+            }
+        } finally {
+            reconnectLoopRunning.set(false)
         }
     }
 
     fun resumeAutoConnect() {
         if (vault.isLockdownActive()) return
         manualDisconnect = false
+        lastFailureReason = null
+        triggerImmediateReconnect()
     }
 
-    fun sendCommandResponseOverWebSocket(commandId: String, success: Boolean, message: String) {
+    fun sendCommandResponseOverWebSocket(
+        commandId: String,
+        success: Boolean,
+        message: String,
+        dataJson: String? = null
+    ) {
         val ws = webSocket ?: return
         val laptop = vault.loadPairedLaptop() ?: return
         val sid = sessionId ?: return
@@ -621,6 +731,7 @@ class JarvisMeshClient(private val vault: SecureVault) {
                 put("CommandId", commandId)
                 put("Success", success)
                 put("Message", message)
+                if (dataJson != null) put("DataJson", dataJson)
             }.toString()
             val env = JarvisCryptoEngine.sealEnvelope(
                 senderDeviceId = vault.localIdentity.deviceId,
@@ -637,6 +748,7 @@ class JarvisMeshClient(private val vault: SecureVault) {
 
     fun disconnect() {
         manualDisconnect = true
+        lastFailureReason = "Paused by owner"
         clearActiveTunnel(if (vault.isLockdownActive()) ConnectionState.AccessDenied else ConnectionState.Offline, "Owner disconnect")
     }
 

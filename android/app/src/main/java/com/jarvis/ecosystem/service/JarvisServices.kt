@@ -1,57 +1,642 @@
 package com.jarvis.ecosystem.service
 
+import android.Manifest
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.app.admin.DeviceAdminReceiver
 import android.app.admin.DevicePolicyManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.media.RingtoneManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.jarvis.ecosystem.MainActivity
+import com.jarvis.ecosystem.location.PhoneLocationEngine
+import com.jarvis.ecosystem.model.CommandRequest
+import com.jarvis.ecosystem.model.ConnectionState
+import com.jarvis.ecosystem.model.FileIndexSnapshot
+import com.jarvis.ecosystem.network.JarvisMeshClient
+import com.jarvis.ecosystem.security.SecureVault
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.time.Instant
+import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
 
+data class NotificationDeliveryRecord(
+    val alertId: String,
+    val title: String,
+    val message: String,
+    val status: String, // "Posted on phone", "Permission blocked", "Expired", "Failed"
+    val timestampUtc: String
+)
+
+data class NotificationPermissionCheck(
+    val allowed: Boolean,
+    val reason: String
+)
+
 /**
- * Visible Foreground Service showing active JARVIS Mesh connection & location status.
- * Never runs stealthily or hides tracking status from the owner.
+ * Pure helper so notification permission & expiry checks are unit-testable without Android framework mocks.
+ */
+object NotificationDeliveryPolicy {
+    fun evaluate(
+        runtimePermissionGranted: Boolean,
+        appNotificationsEnabled: Boolean,
+        channelEnabled: Boolean,
+        expiresAtUtc: String?,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): Pair<String, String> {
+        if (!runtimePermissionGranted) {
+            return "Permission blocked" to "Android POST_NOTIFICATIONS runtime permission is denied on phone."
+        }
+        if (!appNotificationsEnabled) {
+            return "Permission blocked" to "App notifications are turned off in Android settings for J.A.R.V.I.S."
+        }
+        if (!channelEnabled) {
+            return "Permission blocked" to "The 'J.A.R.V.I.S. Remote Actions & Alerts' notification channel is muted/disabled."
+        }
+        if (!expiresAtUtc.isNullOrBlank()) {
+            val expMs = runCatching { Instant.parse(expiresAtUtc).toEpochMilli() }.getOrNull()
+            if (expMs != null && nowEpochMs > expMs) {
+                return "Expired" to "Alert expired at $expiresAtUtc before delivery."
+            }
+        }
+        return "Posted on phone" to "Android accepted and posted the notification on phone (verify watch separately)."
+    }
+}
+
+/**
+ * Process-wide runtime owned by JarvisConnectionService.
+ * Compose observes these StateFlows; locking the screen or recreating MainActivity never tears down the tunnel.
+ */
+object JarvisRuntime {
+    @Volatile
+    private var initialized = false
+
+    lateinit var vault: SecureVault
+        private set
+    lateinit var meshClient: JarvisMeshClient
+        private set
+    lateinit var locationEngine: PhoneLocationEngine
+        private set
+
+    private val _connectionState = MutableStateFlow(ConnectionState.Offline)
+    val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
+
+    private val _statusLabel = MutableStateFlow("Offline")
+    val statusLabel: StateFlow<String> = _statusLabel.asStateFlow()
+
+    private val _lastFailureReason = MutableStateFlow<String?>(null)
+    val lastFailureReason: StateFlow<String?> = _lastFailureReason.asStateFlow()
+
+    private val _lastSeenUtc = MutableStateFlow<String?>(null)
+    val lastSeenUtc: StateFlow<String?> = _lastSeenUtc.asStateFlow()
+
+    private val _serviceRunning = MutableStateFlow(false)
+    val serviceRunning: StateFlow<Boolean> = _serviceRunning.asStateFlow()
+
+    private val _offlineFileIndex = MutableStateFlow<FileIndexSnapshot?>(null)
+    val offlineFileIndex: StateFlow<FileIndexSnapshot?> = _offlineFileIndex.asStateFlow()
+
+    private val _deliveryHistory = MutableStateFlow<List<NotificationDeliveryRecord>>(emptyList())
+    val deliveryHistory: StateFlow<List<NotificationDeliveryRecord>> = _deliveryHistory.asStateFlow()
+
+    fun ensureInitialized(context: Context) {
+        if (initialized) return
+        synchronized(this) {
+            if (initialized) return
+            val appCtx = context.applicationContext
+            vault = SecureVault(appCtx)
+            meshClient = JarvisMeshClient(vault)
+            locationEngine = PhoneLocationEngine(
+                appCtx,
+                vault.localIdentity.deviceId,
+                vault.localIdentity.deviceName,
+                vault
+            )
+            _connectionState.value = meshClient.currentState
+            _statusLabel.value = meshClient.displayStatusLabel()
+            _lastSeenUtc.value = vault.getLastConnectedUtc()
+            _offlineFileIndex.value = vault.loadOfflineFileIndex()
+            initialized = true
+        }
+    }
+
+    internal fun publishState(state: ConnectionState) {
+        _connectionState.value = state
+        _statusLabel.value = meshClient.displayStatusLabel()
+        _lastFailureReason.value = meshClient.lastFailureReason
+        _lastSeenUtc.value = vault.getLastConnectedUtc()
+    }
+
+    internal fun publishFileIndex(snap: FileIndexSnapshot) {
+        _offlineFileIndex.value = snap
+    }
+
+    internal fun setServiceRunning(running: Boolean) {
+        _serviceRunning.value = running
+    }
+
+    internal fun recordDelivery(record: NotificationDeliveryRecord) {
+        _deliveryHistory.value = (listOf(record) + _deliveryHistory.value).take(50)
+    }
+
+    fun checkNotificationPermission(context: Context): NotificationPermissionCheck {
+        val runtimeOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else true
+        val appEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        val channelEnabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            val ch = nm?.getNotificationChannel(JarvisConnectionService.ALERTS_CHANNEL_ID)
+            ch == null || ch.importance != NotificationManager.IMPORTANCE_NONE
+        } else true
+
+        val (status, reason) = NotificationDeliveryPolicy.evaluate(runtimeOk, appEnabled, channelEnabled, null)
+        return NotificationPermissionCheck(status == "Posted on phone", reason)
+    }
+
+    fun isBatteryOptimizationIgnored(context: Context): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+}
+
+/**
+ * Service-owned encrypted mesh tunnel, single reconnect loop, network-change observer,
+ * and background-capable command handler (works with screen locked whenever Android allows).
  */
 class JarvisConnectionService : Service() {
     companion object {
         const val CHANNEL_ID = "jarvis_mesh_status"
         const val ALERTS_CHANNEL_ID = "jarvis_remote_alerts"
         const val NOTIF_ID = 1001
+        const val ACTION_START_OR_SYNC = "com.jarvis.ecosystem.ACTION_START_OR_SYNC"
+        const val ACTION_RECONNECT_NOW = "com.jarvis.ecosystem.ACTION_RECONNECT_NOW"
+
+        fun start(context: Context, action: String = ACTION_START_OR_SYNC) {
+            val intent = Intent(context.applicationContext, JarvisConnectionService::class.java).apply {
+                this.action = action
+            }
+            runCatching {
+                ContextCompat.startForegroundService(context.applicationContext, intent)
+            }
+        }
+    }
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val recentAlertIds: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
+
+    override fun onCreate() {
+        super.onCreate()
+        JarvisRuntime.ensureInitialized(applicationContext)
+        createChannels()
+        startAsVisibleForeground(JarvisRuntime.meshClient.displayStatusLabel())
+        JarvisRuntime.setServiceRunning(true)
+
+        val mesh = JarvisRuntime.meshClient
+        mesh.onConnectionStateChanged = { state ->
+            JarvisRuntime.publishState(state)
+            updateForegroundNotification(mesh.displayStatusLabel(), mesh.lastFailureReason)
+        }
+        mesh.onOfflineFileIndexUpdated = { snap ->
+            JarvisRuntime.publishFileIndex(snap)
+        }
+        mesh.onIncomingLaptopCommand = { cmd ->
+            handleIncomingLaptopCommand(cmd)
+        }
+
+        registerNetworkCallback()
+
+        // Single service-owned reconnect loop (AtomicBoolean guarded inside JarvisMeshClient)
+        serviceScope.launch {
+            mesh.runAutoReconnectLoop()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        createChannel()
-        val statusText = intent?.getStringExtra("status") ?: "Encrypted mesh active (LAN / Private VPN)"
-        val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("J.A.R.V.I.S. Personal AI Ecosystem")
-            .setContentText(statusText)
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
-            .setOngoing(true)
-            .build()
-        startForeground(NOTIF_ID, notification)
+        JarvisRuntime.ensureInitialized(applicationContext)
+        createChannels()
+        val label = JarvisRuntime.meshClient.displayStatusLabel()
+        startAsVisibleForeground(label)
+        JarvisRuntime.setServiceRunning(true)
+
+        if (intent?.action == ACTION_RECONNECT_NOW) {
+            JarvisRuntime.meshClient.resumeAutoConnect()
+        }
         return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun createChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    override fun onDestroy() {
+        JarvisRuntime.setServiceRunning(false)
+        unregisterNetworkCallback()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun startAsVisibleForeground(statusLine: String) {
+        val notif = buildStatusNotification(statusLine, JarvisRuntime.meshClient.lastFailureReason)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+    }
+
+    private fun updateForegroundNotification(statusLine: String, detail: String?) {
+        runCatching {
             val nm = getSystemService(NotificationManager::class.java)
+            nm?.notify(NOTIF_ID, buildStatusNotification(statusLine, detail))
+        }
+    }
+
+    private fun buildStatusNotification(statusLine: String, detail: String?): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            this, 0, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val laptopName = JarvisRuntime.vault.loadPairedLaptop()?.deviceName ?: "No laptop paired"
+        val body = if (!detail.isNullOrBlank() && statusLine != "Connected via LAN" && statusLine != "Connected via Tailscale") {
+            "$statusLine • $detail"
+        } else {
+            "$statusLine • $laptopName"
+        }
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("J.A.R.V.I.S. Mesh")
+            .setContentText(body)
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setContentIntent(pi)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .build()
+    }
+
+    private fun createChannels() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
             nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "J.A.R.V.I.S. Connection Status", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CHANNEL_ID, "J.A.R.V.I.S. Connection Status", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Shows live encrypted connection status between OnePlus and Windows laptop."
+                }
             )
             nm.createNotificationChannel(
-                NotificationChannel(ALERTS_CHANNEL_ID, "J.A.R.V.I.S. Remote Actions & Alerts", NotificationManager.IMPORTANCE_HIGH)
+                NotificationChannel(ALERTS_CHANNEL_ID, "J.A.R.V.I.S. Remote Actions & Alerts", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "High-priority alerts from your Windows laptop (also mirrored to NoiseFit Endeavour Pro)."
+                    enableVibration(true)
+                }
             )
+        }
+    }
+
+    private fun registerNetworkCallback() {
+        runCatching {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    JarvisRuntime.meshClient.triggerImmediateReconnect("Network available — reconnecting")
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    ) {
+                        JarvisRuntime.meshClient.triggerImmediateReconnect("Network route changed")
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    JarvisRuntime.meshClient.triggerImmediateReconnect("Network changed — switching route")
+                }
+            }
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        runCatching {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            networkCallback?.let { cm?.unregisterNetworkCallback(it) }
+            networkCallback = null
+        }
+    }
+
+    private fun isScreenLocked(): Boolean {
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager ?: return false
+        return km.isKeyguardLocked
+    }
+
+    private fun handleIncomingLaptopCommand(cmd: CommandRequest) {
+        val vault = JarvisRuntime.vault
+        val mesh = JarvisRuntime.meshClient
+        val locationEngine = JarvisRuntime.locationEngine
+
+        if (vault.isLockdownActive()) {
+            mesh.sendCommandResponseOverWebSocket(cmd.commandId, false, "Phone is in Emergency Lockdown.")
+            return
+        }
+
+        when (cmd.action) {
+            "system.battery", "system.status" -> {
+                val (pct, chg) = locationEngine.getBatteryInfo()
+                val lockedNote = if (isScreenLocked()) " [Screen Locked]" else ""
+                val msg = "${vault.localIdentity.deviceName} battery is ${pct ?: "?"}% (${if (chg == true) "Charging" else "On Battery"})$lockedNote."
+                mesh.sendCommandResponseOverWebSocket(cmd.commandId, true, msg)
+            }
+
+            "device.ring" -> {
+                PhoneRingController.ringOnce(applicationContext)
+                mesh.sendCommandResponseOverWebSocket(cmd.commandId, true, "Ringing ${vault.localIdentity.deviceName}.")
+            }
+
+            "device.lock" -> {
+                val ok = JarvisDeviceAdminReceiver.lockPhoneIfAuthorized(applicationContext)
+                val msg = if (ok) "Locked ${vault.localIdentity.deviceName}." else "Enable J.A.R.V.I.S. Device Admin on phone to allow remote lock."
+                mesh.sendCommandResponseOverWebSocket(cmd.commandId, ok, msg)
+            }
+
+            "location.get" -> serviceScope.launch {
+                val loc = locationEngine.captureCurrentLocation()
+                mesh.pushLocationUpdate(loc)
+                val msg = "Phone location (${loc.status}): ${loc.latitude ?: "N/A"}, ${loc.longitude ?: "N/A"}."
+                mesh.sendCommandResponseOverWebSocket(cmd.commandId, loc.latitude != null, msg)
+            }
+
+            "notify.summaries" -> {
+                val notes = JarvisNotificationListener.recentSummaries.take(5)
+                val msg = if (notes.isEmpty()) "No permitted recent notifications on phone." else "Recent phone notifications:\n" + notes.joinToString("\n• ", prefix = "• ")
+                mesh.sendCommandResponseOverWebSocket(cmd.commandId, true, msg)
+            }
+
+            "notify.send" -> {
+                handleNotifySend(cmd)
+            }
+
+            "call.answer" -> {
+                val (ok, msg) = PhoneAssistantActions.answerIncomingCall(applicationContext)
+                mesh.sendCommandResponseOverWebSocket(cmd.commandId, ok, msg)
+            }
+
+            "call.decline" -> {
+                val (ok, msg) = PhoneAssistantActions.declineCall(applicationContext)
+                mesh.sendCommandResponseOverWebSocket(cmd.commandId, ok, msg)
+            }
+
+            "call.place" -> {
+                val (ok, msg) = PhoneAssistantActions.callContact(applicationContext, cmd.parameters["target"] ?: "")
+                mesh.sendCommandResponseOverWebSocket(cmd.commandId, ok, msg)
+            }
+
+            "message.send" -> {
+                val recipient = cmd.parameters["recipient"] ?: ""
+                val text = cmd.parameters["message"] ?: ""
+                val whatsapp = cmd.parameters["whatsapp"] == "true"
+                if (isScreenLocked()) {
+                    postTapActionNotification("Message $recipient", text.ifBlank { "Tap to open composer on phone" }, null)
+                    mesh.sendCommandResponseOverWebSocket(cmd.commandId, true, "Phone is locked — posted notification to message $recipient when unlocked.")
+                } else {
+                    val (ok, msg) = PhoneAssistantActions.sendMessage(applicationContext, recipient, text, whatsapp)
+                    mesh.sendCommandResponseOverWebSocket(cmd.commandId, ok, msg)
+                }
+            }
+
+            "youtube.play" -> {
+                val query = cmd.parameters["query"] ?: ""
+                if (isScreenLocked()) {
+                    postTapActionNotification("Play on YouTube", "Tap to play '$query'", null)
+                    mesh.sendCommandResponseOverWebSocket(cmd.commandId, true, "Phone is locked — posted tap-to-play notification for '$query'.")
+                } else {
+                    val (ok, msg) = PhoneAssistantActions.playOnYouTube(applicationContext, query)
+                    mesh.sendCommandResponseOverWebSocket(cmd.commandId, ok, msg)
+                }
+            }
+
+            "maps.route" -> {
+                val dest = cmd.parameters["destination"] ?: ""
+                if (isScreenLocked()) {
+                    postTapActionNotification("Navigate to $dest", "Tap to start Maps navigation", null)
+                    mesh.sendCommandResponseOverWebSocket(cmd.commandId, true, "Phone is locked — posted tap-to-navigate notification for '$dest'.")
+                } else {
+                    val (ok, msg) = PhoneAssistantActions.navigateTo(applicationContext, dest)
+                    mesh.sendCommandResponseOverWebSocket(cmd.commandId, ok, msg)
+                }
+            }
+
+            "calendar.create" -> {
+                val title = cmd.parameters["title"] ?: "Blocked Time"
+                if (isScreenLocked()) {
+                    postTapActionNotification("Add Calendar Event", "Tap to add '$title'", null)
+                    mesh.sendCommandResponseOverWebSocket(cmd.commandId, true, "Phone is locked — posted notification to add '$title'.")
+                } else {
+                    val (ok, msg) = PhoneAssistantActions.createCalendarEvent(applicationContext, title)
+                    mesh.sendCommandResponseOverWebSocket(cmd.commandId, ok, msg)
+                }
+            }
+
+            "app.open" -> {
+                val alias = cmd.parameters["app"]?.lowercase()?.trim() ?: ""
+                val candidates = when (alias) {
+                    "whatsapp" -> listOf("com.whatsapp", "com.whatsapp.w4b")
+                    "youtube" -> listOf("com.google.android.youtube")
+                    "instagram" -> listOf("com.instagram.android")
+                    "chrome" -> listOf("com.android.chrome")
+                    "maps" -> listOf("com.google.android.apps.maps")
+                    "gmail" -> listOf("com.google.android.gm")
+                    "telegram" -> listOf("org.telegram.messenger")
+                    "spotify" -> listOf("com.spotify.music")
+                    "settings" -> listOf("com.android.settings")
+                    else -> emptyList()
+                }
+                val launch = candidates.firstNotNullOfOrNull { packageManager.getLaunchIntentForPackage(it) }
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    val pi = PendingIntent.getActivity(
+                        this,
+                        alias.hashCode(),
+                        launch,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    if (isScreenLocked()) {
+                        postTapActionNotification("J.A.R.V.I.S. Open $alias", "Phone is locked — tap after unlocking to open $alias", pi)
+                        mesh.sendCommandResponseOverWebSocket(cmd.commandId, true, "Phone is locked — posted tap-to-open notification for $alias.")
+                    } else {
+                        runCatching { startActivity(launch) }
+                        postTapActionNotification("J.A.R.V.I.S. Opening $alias", "Tap here if Android kept $alias in background", pi)
+                        mesh.sendCommandResponseOverWebSocket(cmd.commandId, true, "Opened $alias on ${vault.localIdentity.deviceName}.")
+                    }
+                } else {
+                    mesh.sendCommandResponseOverWebSocket(cmd.commandId, false, "'$alias' is not installed on ${vault.localIdentity.deviceName}.")
+                }
+            }
+
+            else -> {
+                mesh.sendCommandResponseOverWebSocket(cmd.commandId, false, "Phone does not support action '${cmd.action}'.")
+            }
+        }
+    }
+
+    private fun handleNotifySend(cmd: CommandRequest) {
+        val vault = JarvisRuntime.vault
+        val mesh = JarvisRuntime.meshClient
+        val alertId = cmd.parameters["alertId"]?.ifBlank { null } ?: cmd.commandId
+        val title = cmd.parameters["title"]?.ifBlank { null } ?: "J.A.R.V.I.S. Laptop"
+        val msg = cmd.parameters["message"] ?: ""
+        val expiresAtUtc = cmd.parameters["expiresAtUtc"]
+
+        // Deduplicate by stable alertId so retries never spam phone or watch
+        if (!recentAlertIds.add(alertId)) {
+            val data = JSONObject().apply {
+                put("alertId", alertId)
+                put("deliveryStatus", "Posted on phone")
+                put("duplicate", true)
+                put("postedAtUtc", Instant.now().toString())
+            }.toString()
+            mesh.sendCommandResponseOverWebSocket(cmd.commandId, true, "Posted on phone (deduplicated alert $alertId).", data)
+            return
+        }
+        while (recentAlertIds.size > 100) {
+            recentAlertIds.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+        }
+
+        val runtimeOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else true
+        val appEnabled = NotificationManagerCompat.from(this).areNotificationsEnabled()
+        val channelEnabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java)
+            val ch = nm?.getNotificationChannel(ALERTS_CHANNEL_ID)
+            ch == null || ch.importance != NotificationManager.IMPORTANCE_NONE
+        } else true
+
+        val (status, reason) = NotificationDeliveryPolicy.evaluate(runtimeOk, appEnabled, channelEnabled, expiresAtUtc)
+        val nowIso = Instant.now().toString()
+
+        if (status != "Posted on phone") {
+            JarvisRuntime.recordDelivery(NotificationDeliveryRecord(alertId, title, msg, status, nowIso))
+            val data = JSONObject().apply {
+                put("alertId", alertId)
+                put("deliveryStatus", status)
+                put("reason", reason)
+                put("timestampUtc", nowIso)
+            }.toString()
+            mesh.sendCommandResponseOverWebSocket(cmd.commandId, false, "[$status] $reason", data)
+            return
+        }
+
+        try {
+            createChannels()
+            val openIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pi = PendingIntent.getActivity(
+                this,
+                alertId.hashCode(),
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notif = NotificationCompat.Builder(this, ALERTS_CHANNEL_ID)
+                .setContentTitle(title)
+                .setContentText(msg)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(msg))
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .build()
+
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            // Stable notification ID derived from alertId prevents duplicate notifications
+            val stableNotifId = 2000 + (alertId.hashCode() and 0x0FFF)
+            nm.notify(stableNotifId, notif)
+
+            JarvisRuntime.recordDelivery(NotificationDeliveryRecord(alertId, title, msg, "Posted on phone", nowIso))
+            val data = JSONObject().apply {
+                put("alertId", alertId)
+                put("deliveryStatus", "Posted on phone")
+                put("notificationId", stableNotifId)
+                put("postedAtUtc", nowIso)
+            }.toString()
+            mesh.sendCommandResponseOverWebSocket(
+                cmd.commandId,
+                true,
+                "Posted on phone (${vault.localIdentity.deviceName}). Check NoiseFit Endeavour Pro for wrist mirror.",
+                data
+            )
+        } catch (e: Exception) {
+            JarvisRuntime.recordDelivery(NotificationDeliveryRecord(alertId, title, msg, "Failed", nowIso))
+            val data = JSONObject().apply {
+                put("alertId", alertId)
+                put("deliveryStatus", "Failed")
+                put("reason", e.message ?: "Unknown notification error")
+            }.toString()
+            mesh.sendCommandResponseOverWebSocket(cmd.commandId, false, "[Failed] ${e.message}", data)
+        }
+    }
+
+    private fun postTapActionNotification(title: String, body: String, pi: PendingIntent?) {
+        val perm = JarvisRuntime.checkNotificationPermission(this)
+        if (!perm.allowed) return
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val builder = NotificationCompat.Builder(this, ALERTS_CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+        if (pi != null) builder.setContentIntent(pi)
+        nm.notify(3000 + (title.hashCode() and 0x0FFF), builder.build())
+    }
+}
+
+/**
+ * Restores JarvisConnectionService after reboot or OTA update when permitted by Android.
+ */
+class JarvisBootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            JarvisRuntime.ensureInitialized(context)
+            if (JarvisRuntime.vault.loadPairedLaptop() != null && !JarvisRuntime.vault.isLockdownActive()) {
+                JarvisConnectionService.start(context)
+            }
         }
     }
 }

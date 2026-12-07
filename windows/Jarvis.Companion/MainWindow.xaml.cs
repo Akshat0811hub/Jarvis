@@ -87,8 +87,10 @@ public partial class MainWindow : Window
             AppendTranscript(deviceName.ToUpperInvariant(), $"[{tag}] {resp.Message}");
             RemotePhoneResultText.Text = $"[{tag}] {resp.Message}";
             _aiEngine.SpeakAsync(resp.Message);
+            RefreshNotificationTimeline();
             RefreshHistory();
         });
+        _meshServer.OnNotificationTimelineUpdated += _ => Dispatcher.BeginInvoke(RefreshNotificationTimeline);
         _accessControl.OnLockdownTriggered += reason => Dispatcher.BeginInvoke(() =>
         {
             ApplyLockdownUi();
@@ -223,6 +225,13 @@ public partial class MainWindow : Window
                 SidebarConnStatusText.Text = $"{BridgePhoneBadgeText.Text} • {peer.DeviceName}";
                 SidebarConnStatusText.Foreground = BridgePhoneBadgeText.Foreground;
             }
+            RemotePhoneHeaderName.Text = peer.DeviceName;
+            RemotePhoneStatusBadge.Text = BridgePhoneBadgeText.Text;
+            RemotePhoneStatusBadge.Foreground = BridgePhoneBadgeText.Foreground;
+            RemotePhoneLastSeenText.Text = $"ID {peer.DeviceId} • Battery {phoneBat} • Last seen: {lastSeen}";
+            RemotePhoneRecoveryHint.Visibility = (_meshServer.CurrentPeerState is ConnectionState.ConnectedLocally or ConnectionState.ConnectedRemotely)
+                ? Visibility.Collapsed
+                : Visibility.Visible;
         }
         DrawDeviceBridgeLine();
     }
@@ -646,8 +655,83 @@ public partial class MainWindow : Window
     {
         string msg = TxtPhoneNotifyMessage.Text.Trim();
         if (string.IsNullOrWhiteSpace(msg)) return;
-        await SendPhoneCommandAsync("notify.send", new() { ["title"] = "J.A.R.V.I.S. Windows", ["message"] = msg });
+        await SendPhoneNotificationWithQueueAsync("J.A.R.V.I.S. Windows", msg, "Alert");
         TxtPhoneNotifyMessage.Clear();
+    }
+
+    private async void BtnSendTestAlert_Click(object sender, RoutedEventArgs e)
+    {
+        string stamp = DateTime.Now.ToString("HH:mm:ss");
+        await SendPhoneNotificationWithQueueAsync(
+            "J.A.R.V.I.S. Test Alert",
+            $"Test alert from {Environment.MachineName} at {stamp}. Verify this appears on OnePlus and NoiseFit Endeavour Pro.",
+            "Test");
+    }
+
+    private async Task SendPhoneNotificationWithQueueAsync(string title, string message, string category)
+    {
+        if (_accessControl.IsLockdownActive)
+        {
+            RemotePhoneResultText.Text = "[BLOCKED] Emergency Lockdown is active. Restore access first.";
+            return;
+        }
+        var peer = _database.GetAllPairedDevices().FirstOrDefault(d => !d.IsRevoked && d.Platform == "Android");
+        if (peer is null)
+        {
+            RemotePhoneResultText.Text = "[UNPAIRED] No paired phone found. Pair your phone first in Device Pairing.";
+            return;
+        }
+
+        var item = await _meshServer.QueueOrSendNotificationAsync(peer.DeviceId, title, message, category, expiryMinutes: 15);
+        RemotePhoneResultText.Text = $"[{item.Status.ToUpperInvariant()}] {item.StatusDetail}";
+        RefreshNotificationTimeline();
+    }
+
+    private void BtnCancelPendingAlert_Click(object sender, RoutedEventArgs e)
+    {
+        if (AlertTimelineList.SelectedItem is not string line) return;
+        int idx = line.IndexOf("[id:", StringComparison.Ordinal);
+        if (idx < 0) return;
+        string idPart = line[(idx + 4)..].TrimEnd(']');
+        if (_meshServer.CancelQueuedNotification(idPart))
+        {
+            RemotePhoneResultText.Text = $"[CANCELLED] Pending alert '{idPart}' cancelled before delivery.";
+            RefreshNotificationTimeline();
+        }
+    }
+
+    private void RefreshNotificationTimeline()
+    {
+        AlertTimelineList.Items.Clear();
+        foreach (var item in _meshServer.GetNotificationTimeline())
+        {
+            AlertTimelineList.Items.Add(
+                $"[{item.CreatedUtc.ToLocalTime():HH:mm:ss}] [{item.Status}] {item.Title}: {item.Message} — {item.StatusDetail} [id:{item.AlertId}]");
+        }
+    }
+
+    private async void Routine_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string routineId) return;
+        switch (routineId)
+        {
+            case "start_coding":
+                AppendTranscript("ROUTINE", "▶ Running 'Start Coding' (VS Code + GitHub)...");
+                TxtCommandInput.Text = "open vscode"; await ExecuteCommandInputAsync();
+                TxtCommandInput.Text = "open github"; await ExecuteCommandInputAsync();
+                break;
+            case "morning_brief":
+                AppendTranscript("ROUTINE", "☀ Running 'Morning Brief' (Laptop Battery + Storage + Phone Battery)...");
+                TxtCommandInput.Text = "Jarvis, laptop ki battery kitni hai?"; await ExecuteCommandInputAsync();
+                TxtCommandInput.Text = "Jarvis, laptop storage status batao"; await ExecuteCommandInputAsync();
+                await SendPhoneCommandAsync("system.battery", new());
+                break;
+            case "wrap_up":
+                AppendTranscript("ROUTINE", "☾ Running 'Wrap Up' (Status check + Notification to phone)...");
+                TxtCommandInput.Text = "Jarvis, laptop ki battery kitni hai?"; await ExecuteCommandInputAsync();
+                await SendPhoneNotificationWithQueueAsync("J.A.R.V.I.S. Wrap Up", $"Work session wrapped up on {Environment.MachineName}.", "Routine");
+                break;
+        }
     }
 
     private async Task SendPhoneCommandAsync(string action, Dictionary<string, string> parameters)

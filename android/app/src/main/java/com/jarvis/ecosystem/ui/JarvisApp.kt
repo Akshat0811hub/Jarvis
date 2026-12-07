@@ -45,10 +45,14 @@ import com.jarvis.ecosystem.security.OtaReleaseManifest
 import com.jarvis.ecosystem.security.OtaVerifier
 import com.jarvis.ecosystem.security.SecureVault
 import com.jarvis.ecosystem.service.HandsFreeVoiceListener
+import com.jarvis.ecosystem.service.JarvisConnectionService
 import com.jarvis.ecosystem.service.JarvisDeviceAdminReceiver
 import com.jarvis.ecosystem.service.JarvisNotificationListener
+import com.jarvis.ecosystem.service.JarvisRuntime
 import com.jarvis.ecosystem.service.PhoneAssistantActions
 import com.jarvis.ecosystem.service.PhoneRingController
+import androidx.core.app.NotificationCompat
+import android.app.NotificationManager
 import com.jarvis.ecosystem.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -75,6 +79,7 @@ fun JarvisApp(
     vault: SecureVault,
     meshClient: JarvisMeshClient,
     locationEngine: PhoneLocationEngine,
+    launchedViaVoiceAssistant: Boolean = false,
     onSpeak: (String) -> Unit,
     onStartVoiceInput: ((Result<String>) -> Unit) -> Unit,
     onVerifyLocalOwner: (String, (Boolean) -> Unit) -> Unit,
@@ -90,12 +95,24 @@ fun JarvisApp(
     var activeTab by remember { mutableStateOf(MainTab.Home) }
     var activeSubScreen by remember { mutableStateOf<JarvisScreen?>(if (initialPaired == null) JarvisScreen.DevicePairing else null) }
 
-    var connectionState by remember { mutableStateOf(meshClient.currentState) }
+    // Observe service-owned runtime state (survives screen lock & Activity recreation)
+    val serviceConnState by JarvisRuntime.connectionState.collectAsState()
+    val serviceStatusLabel by JarvisRuntime.statusLabel.collectAsState()
+    val serviceFailureReason by JarvisRuntime.lastFailureReason.collectAsState()
+    val serviceLastSeen by JarvisRuntime.lastSeenUtc.collectAsState()
+    val serviceRunning by JarvisRuntime.serviceRunning.collectAsState()
+    val serviceFileIndex by JarvisRuntime.offlineFileIndex.collectAsState()
+    val deliveryTimeline by JarvisRuntime.deliveryHistory.collectAsState()
+
+    var connectionState by remember { mutableStateOf(serviceConnState) }
     var lockdownActive by remember { mutableStateOf(vault.isLockdownActive()) }
     var locationPaused by remember { mutableStateOf(vault.isLocationSharingPaused()) }
     var lostDeviceMode by remember { mutableStateOf(vault.isLostDeviceModeActive()) }
     var speakResponses by remember { mutableStateOf(vault.isSpeakResponsesEnabled()) }
-    var lastConnectedUtc by remember { mutableStateOf(vault.getLastConnectedUtc()) }
+    var lastConnectedUtc by remember { mutableStateOf(serviceLastSeen ?: vault.getLastConnectedUtc()) }
+    var watchVerifiedOnWrist by remember { mutableStateOf(false) }
+    var watchTestStatus by remember { mutableStateOf("") }
+    var healthRefreshTick by remember { mutableStateOf(0) }
 
     var phoneLocation by remember { mutableStateOf<DeviceLocationReport?>(null) }
     var laptopLocation by remember { mutableStateOf<DeviceLocationReport?>(null) }
@@ -226,15 +243,11 @@ fun JarvisApp(
         }
     }
 
-    LaunchedEffect(Unit) {
-        meshClient.onOfflineFileIndexUpdated = { snap -> offlineFileIndex = snap }
-        meshClient.onConnectionStateChanged = { st ->
-            connectionState = st
-            if (st == ConnectionState.ConnectedLocally || st == ConnectionState.ConnectedRemotely) {
-                lastConnectedUtc = vault.getLastConnectedUtc()
-            }
-        }
-        meshClient.runAutoReconnectLoop()
+    // Keep Compose state synced with JarvisConnectionService's single-owner tunnel
+    LaunchedEffect(serviceConnState, serviceLastSeen, serviceFileIndex) {
+        connectionState = serviceConnState
+        if (serviceLastSeen != null) lastConnectedUtc = serviceLastSeen
+        if (serviceFileIndex != null) offlineFileIndex = serviceFileIndex
     }
 
     LaunchedEffect(connectionState) {
@@ -1244,7 +1257,57 @@ fun JarvisApp(
                         }
 
                         item {
-                            ConsoleCard("Quick Actions") {
+                            ConsoleCard("Pinned Routines & Quick Actions") {
+                                Text("Pinned Routines", color = AccentTeal, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(6.dp))
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            executeNaturalCommand("open vscode on laptop")
+                                            executeNaturalCommand("open github on laptop")
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                                    ) { Text("Start Coding", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                    Button(
+                                        onClick = {
+                                            executeNaturalCommand("Jarvis, laptop ki battery kitni hai?")
+                                            executeNaturalCommand("Jarvis, laptop storage status batao")
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                                    ) { Text("Morning Brief", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                    OutlinedButton(
+                                        onClick = { executeNaturalCommand("Jarvis, laptop lock kar do") },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                                    ) { Text("Wrap Up", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                }
+                                if (launchedViaVoiceAssistant) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text("Experimental Watch Voice Launch Detected", color = WarningAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(onClick = { executeNaturalCommand("Jarvis, laptop ki battery kitni hai?") }, modifier = Modifier.weight(1f)) {
+                                            Text("Laptop Status", fontSize = 11.sp, maxLines = 1)
+                                        }
+                                        OutlinedButton(onClick = {
+                                            val (_, msg) = PhoneAssistantActions.setTimer(context, 25)
+                                            transcript = transcript + "JARVIS: $msg"
+                                        }, modifier = Modifier.weight(1f)) {
+                                            Text("Focus 25m", fontSize = 11.sp, maxLines = 1)
+                                        }
+                                    }
+                                }
+                                if (!serviceFailureReason.isNullOrBlank() && serviceStatusLabel != "Connected via LAN" && serviceStatusLabel != "Connected via Tailscale") {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        "$serviceStatusLabel • $serviceFailureReason",
+                                        color = WarningAmber,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
                                 val quickRows = listOf(
                                     listOf("WhatsApp" to "open whatsapp", "Gmail" to "open gmail"),
                                     listOf("ChatGPT" to "open chatgpt", "Lock Laptop" to "Jarvis, laptop lock kar do"),
@@ -1601,6 +1664,155 @@ fun JarvisApp(
                     }
 
                     MainTab.More -> {
+                        item {
+                            val permCheck = remember(healthRefreshTick) { JarvisRuntime.checkNotificationPermission(context) }
+                            val batteryOk = remember(healthRefreshTick) { JarvisRuntime.isBatteryOptimizationIgnored(context) }
+                            ConsoleCard("Background & Lock-Screen Health (OnePlus)") {
+                                Text(
+                                    "Service Status:  ${if (serviceRunning) "RUNNING (specialUse FGS)" else "STOPPED"}\n" +
+                                        "Tunnel State:    $serviceStatusLabel\n" +
+                                        "Last Seen:       ${lastConnectedUtc?.take(19) ?: "Never"}\n" +
+                                        "Notifications:   ${if (permCheck.allowed) "ALLOWED" else "BLOCKED (${permCheck.reason})"}\n" +
+                                        "Battery Opt:     ${if (batteryOk) "UNRESTRICTED (OK)" else "OPTIMIZED (May disconnect when locked)"}" +
+                                        if (!serviceFailureReason.isNullOrBlank()) "\nLast Issue:      $serviceFailureReason" else "",
+                                    color = TextPrimary,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.5.sp
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "OnePlus Recovery Steps:\n" +
+                                        "1. Tap 'Battery Unrestricted' → set J.A.R.V.I.S. to Don't Optimize.\n" +
+                                        "2. In Recents, tap the 3 dots on J.A.R.V.I.S. → Lock app.\n" +
+                                        "3. Keep Notifications & 'Remote Actions & Alerts' channel ON.",
+                                    color = TextSecondary,
+                                    fontSize = 11.5.sp
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            runCatching { context.startActivity(intent) }
+                                                .onFailure {
+                                                    runCatching {
+                                                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                                    }
+                                                }
+                                            healthRefreshTick++
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Battery Unrestricted", fontSize = 11.sp, maxLines = 1) }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                            runCatching { context.startActivity(intent) }
+                                            healthRefreshTick++
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Notification Settings", fontSize = 11.sp, maxLines = 1) }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            JarvisConnectionService.start(context, JarvisConnectionService.ACTION_RECONNECT_NOW)
+                                            healthRefreshTick++
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Restart Service & Reconnect", fontSize = 11.sp) }
+                                    TextButton(onClick = { healthRefreshTick++ }) { Text("Refresh", color = AccentTeal, fontSize = 11.sp) }
+                                }
+                            }
+                        }
+
+                        item {
+                            ConsoleCard("Watch Setup: NoiseFit Endeavour Pro") {
+                                Text(
+                                    "1. Open NoiseFit app → My Device → Endeavour Pro → Notifications & Alerts → App Alerts.\n" +
+                                        "2. Enable 'J.A.R.V.I.S.' (and ensure NoiseFit has Android Notification Access).\n" +
+                                        "3. Keep Bluetooth in range and Watch DND turned OFF.\n" +
+                                        "4. Recommended alerts: Laptop Battery, Build Results, File Received, Reminders.\n" +
+                                        "5. Watch Face: NoiseFit → Watch Faces → Custom → Matte Black (#0B1016) + Teal (#55E6C1) accent.",
+                                    color = TextSecondary,
+                                    fontSize = 11.5.sp
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            val check = JarvisRuntime.checkNotificationPermission(context)
+                                            if (!check.allowed) {
+                                                watchTestStatus = "[Permission blocked] ${check.reason}"
+                                            } else {
+                                                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                                                val n = NotificationCompat.Builder(context, JarvisConnectionService.ALERTS_CHANNEL_ID)
+                                                    .setContentTitle("J.A.R.V.I.S. Watch Test")
+                                                    .setContentText("If your Endeavour Pro vibrated, NoiseFit mirroring is working!")
+                                                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                                                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                                                    .setAutoCancel(true)
+                                                    .build()
+                                                nm.notify(2999, n)
+                                                watchTestStatus = "Posted on phone. Check your Endeavour Pro wrist physically."
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Send Test Watch Alert", fontSize = 11.5.sp) }
+                                }
+                                if (watchTestStatus.isNotBlank()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(watchTestStatus, color = AccentTeal, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(checked = watchVerifiedOnWrist, onCheckedChange = { watchVerifiedOnWrist = it })
+                                    Text(
+                                        if (watchVerifiedOnWrist) "Physically verified on Endeavour Pro wrist" else "Confirm after seeing test alert on Endeavour Pro",
+                                        color = if (watchVerifiedOnWrist) AccentTeal else TextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                if (deliveryTimeline.isNotEmpty()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text("Recent Phone Alerts (${deliveryTimeline.size}):", color = TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                    deliveryTimeline.take(4).forEach { rec ->
+                                        Text(
+                                            "• [${rec.status}] ${rec.title}: ${rec.message.take(48)}",
+                                            color = TextSecondary,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 10.5.sp
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Text("Experimental: Watch Lower-Button Voice Prototypes", color = WarningAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "On OnePlus, set Default Digital Assistant or trigger Voice Command to test launching J.A.R.V.I.S. from the watch's lower button.",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                                Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(onClick = { executeNaturalCommand("Jarvis, laptop ki battery kitni hai?") }, modifier = Modifier.weight(1f)) {
+                                        Text("Laptop Status", fontSize = 10.5.sp, maxLines = 1)
+                                    }
+                                    OutlinedButton(onClick = {
+                                        val (_, msg) = PhoneAssistantActions.setTimer(context, 25)
+                                        watchTestStatus = msg
+                                    }, modifier = Modifier.weight(1f)) {
+                                        Text("Focus Timer", fontSize = 10.5.sp, maxLines = 1)
+                                    }
+                                    OutlinedButton(onClick = { executeNaturalCommand("open vscode on laptop") }, modifier = Modifier.weight(1f)) {
+                                        Text("Start Coding", fontSize = 10.5.sp, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+
                         item {
                             MoreGroupCard(
                                 title = "Connectivity & Updates",

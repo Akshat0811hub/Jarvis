@@ -168,13 +168,17 @@
 
                             <Border Grid.Column="0" Style="{StaticResource ConsoleCard}">
                                 <StackPanel>
-                                    <TextBlock Text="Quick Actions" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                                    <TextBlock Text="Pinned Routines &amp; Quick Actions" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                                    <WrapPanel Margin="0,0,0,6">
+                                        <Button Content="▶ Start Coding" Style="{StaticResource PrimaryButton}" Padding="11,6" FontSize="12" Margin="0,0,8,8" Click="Routine_Click" Tag="start_coding"/>
+                                        <Button Content="☀ Morning Brief" Style="{StaticResource PrimaryButton}" Padding="11,6" FontSize="12" Margin="0,0,8,8" Click="Routine_Click" Tag="morning_brief"/>
+                                        <Button Content="☾ Wrap Up" Style="{StaticResource SecondaryButton}" Padding="11,6" FontSize="12" Margin="0,0,8,8" Click="Routine_Click" Tag="wrap_up"/>
+                                    </WrapPanel>
                                     <WrapPanel>
                                         <Button Content="Laptop Battery" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="QuickCmd_Click" Tag="Jarvis, laptop ki battery kitni hai?"/>
                                         <Button Content="Open Chrome" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="QuickCmd_Click" Tag="Jarvis, mere laptop par Chrome kholo."/>
                                         <Button Content="Locate Phone" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="QuickCmd_Click" Tag="Jarvis, mera phone kahan hai?"/>
                                         <Button Content="Storage Status" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="QuickCmd_Click" Tag="Jarvis, laptop storage status batao"/>
-                                        <Button Content="Create Note" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="QuickCmd_Click" Tag="Jarvis, mere laptop par ek document create karo."/>
                                         <Button Content="Pair Device" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="GoToPairing_Click"/>
                                     </WrapPanel>
                                 </StackPanel>
@@ -296,26 +300,52 @@
 
                     <!-- SCREEN: REMOTE PHONE CONTROL -->
                     <StackPanel x:Name="ScreenRemoteControl" Visibility="Collapsed">
+                        <!-- Device Header & Recovery Bar -->
                         <Border Style="{StaticResource ConsoleCard}">
                             <StackPanel>
-                                <TextBlock Text="Laptop → Phone Remote Control" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource AccentTealBrush}" Margin="0,0,0,6"/>
-                                <TextBlock Text="Commands are sent over the encrypted WebSocket tunnel. Delivery status distinguishes Sent from Confirmed." Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,12"/>
+                                <DockPanel Margin="0,0,0,8">
+                                    <StackPanel>
+                                        <TextBlock x:Name="RemotePhoneHeaderName" Text="OnePlus CPH2649" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}"/>
+                                        <TextBlock x:Name="RemotePhoneLastSeenText" Text="Last seen: Never • Waiting for encrypted tunnel" FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                    <Border DockPanel.Dock="Right" Background="#14332C" CornerRadius="6" Padding="10,4" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                        <TextBlock x:Name="RemotePhoneStatusBadge" Text="OFFLINE" FontFamily="Consolas" FontSize="11" FontWeight="Bold" Foreground="{StaticResource WarningAmberBrush}"/>
+                                    </Border>
+                                </DockPanel>
+                                <TextBlock x:Name="RemotePhoneRecoveryHint" Text="If phone shows offline while locked, open J.A.R.V.I.S. on OnePlus → Background Health Check and set Battery Optimization to Don't Optimize." FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,12"/>
                                 <WrapPanel Margin="0,0,0,12">
                                     <Button Content="Check Battery" Style="{StaticResource PrimaryButton}" Margin="0,0,8,8" Click="BtnPhoneBattery_Click"/>
                                     <Button Content="Locate Phone" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="BtnLocatePhone_Click"/>
                                     <Button Content="Ring Phone" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="BtnRingPhone_Click"/>
                                     <Button Content="Lock Phone" Style="{StaticResource DangerButton}" Margin="0,0,8,8" Click="BtnLockPhone_Click"/>
                                 </WrapPanel>
-                                <TextBlock Text="Send Authorized Notification to Phone:" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,6"/>
+
+                                <TextBlock Text="Send Notification to Phone &amp; Watch (Queues 15 min if offline):" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,6"/>
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <TextBox x:Name="TxtPhoneNotifyMessage" Background="#0B1016" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}" Padding="10,8"/>
-                                    <Button Grid.Column="1" Content="Send Notification" Style="{StaticResource PrimaryButton}" Margin="10,0,0,0" Click="BtnSendPhoneNotification_Click"/>
+                                    <Button Grid.Column="1" Content="Send Notification" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" Click="BtnSendPhoneNotification_Click"/>
+                                    <Button Grid.Column="2" Content="Send Test Alert" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Click="BtnSendTestAlert_Click"/>
                                 </Grid>
-                                <TextBlock x:Name="RemotePhoneResultText" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,12,0,0" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="RemotePhoneResultText" Foreground="{StaticResource AccentTealBrush}" FontFamily="Consolas" FontSize="12" Margin="0,10,0,0" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Notification Delivery Timeline -->
+                        <Border Style="{StaticResource ConsoleCard}">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,6">
+                                    <StackPanel>
+                                        <TextBlock Text="Notification Delivery Timeline (Phone → NoiseFit Endeavour Pro)" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}"/>
+                                        <TextBlock Text="'Posted on phone' means Android accepted the alert. Verify receipt physically on your Endeavour Pro watch." FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                    </StackPanel>
+                                    <Button DockPanel.Dock="Right" Content="Cancel Selected Pending" Style="{StaticResource SecondaryButton}" Padding="10,5" FontSize="11" Click="BtnCancelPendingAlert_Click"/>
+                                </DockPanel>
+                                <ListBox x:Name="AlertTimelineList" Background="#0B1016" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}" Height="160" FontFamily="Consolas" FontSize="11.5"/>
                             </StackPanel>
                         </Border>
                     </StackPanel>
