@@ -174,6 +174,9 @@ public sealed class DesktopAutomationEngine
                 "browser.open_url" => HandleOpenUrl(request),
                 "browser.search" => HandleWebSearch(request),
                 "browser.chatgpt" => HandleChatGptPrompt(request),
+                "youtube.play" => HandleYouTubePlay(request),
+                "maps.route" => HandleMapsRoute(request),
+                "calendar.create" => HandleCalendarCreate(request),
                 "files.list" => HandleListFiles(request),
                 "files.search" => HandleSearchFiles(request),
                 "files.read" => HandleReadFile(request),
@@ -405,6 +408,36 @@ public sealed class DesktopAutomationEngine
             ? "Opened ChatGPT in your laptop browser."
             : $"Opened ChatGPT on laptop with prompt: \"{prompt}\".";
         return new CommandResponse(req.CommandId, true, msg);
+    }
+
+    private CommandResponse HandleYouTubePlay(CommandRequest req)
+    {
+        string query = req.Parameters.GetValueOrDefault("query", "").Trim();
+        string url = string.IsNullOrWhiteSpace(query)
+            ? "https://www.youtube.com/"
+            : $"https://www.youtube.com/results?search_query={Uri.EscapeDataString(query)}";
+        Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+        return new CommandResponse(req.CommandId, true, string.IsNullOrWhiteSpace(query)
+            ? "Opened YouTube on Windows."
+            : $"Opened YouTube for '{query}' on Windows.");
+    }
+
+    private CommandResponse HandleMapsRoute(CommandRequest req)
+    {
+        string dest = req.Parameters.GetValueOrDefault("destination", "").Trim();
+        if (string.IsNullOrWhiteSpace(dest))
+            return new CommandResponse(req.CommandId, false, "Please specify a destination for directions.");
+        string url = $"https://www.google.com/maps/dir/?api=1&destination={Uri.EscapeDataString(dest)}";
+        Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+        return new CommandResponse(req.CommandId, true, $"Opened route to '{dest}' in Google Maps.");
+    }
+
+    private CommandResponse HandleCalendarCreate(CommandRequest req)
+    {
+        string title = req.Parameters.GetValueOrDefault("title", "JARVIS Scheduled Event").Trim();
+        string url = $"https://calendar.google.com/calendar/render?action=TEMPLATE&text={Uri.EscapeDataString(title)}";
+        Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+        return new CommandResponse(req.CommandId, true, $"Opened Google Calendar to block '{title}'.");
     }
 
     private CommandResponse HandleListFiles(CommandRequest req)

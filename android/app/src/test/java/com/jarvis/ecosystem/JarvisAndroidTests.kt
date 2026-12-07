@@ -75,6 +75,31 @@ class JarvisAndroidTests {
         val r6 = HinglishCommandRouter.route("chatgpt open krke uske andr write a poem likh do")
         assertEquals("browser.chatgpt", r6.action)
         assertEquals("write a poem", r6.parameters["prompt"])
+
+        // Direct commands without saying "Jarvis"
+        assertEquals("call.answer", HinglishCommandRouter.route("answer this").action)
+        assertEquals("call.decline", HinglishCommandRouter.route("decline call").action)
+
+        val rPlay = HinglishCommandRouter.route("play kesariya on youtube")
+        assertEquals("youtube.play", rPlay.action)
+        assertEquals("kesariya", rPlay.parameters["query"])
+
+        val rRoute = HinglishCommandRouter.route("tell me the route for India Gate from my location")
+        assertEquals("maps.route", rRoute.action)
+        assertEquals("India Gate", rRoute.parameters["destination"])
+
+        val rCall = HinglishCommandRouter.route("call Rahul")
+        assertEquals("call.place", rCall.action)
+        assertEquals("rahul", rCall.parameters["target"])
+
+        val rMsg = HinglishCommandRouter.route("send message to Mom reached safely")
+        assertEquals("message.send", rMsg.action)
+        assertEquals("mom", rMsg.parameters["recipient"])
+        assertEquals("reached safely", rMsg.parameters["message"])
+
+        val rCal = HinglishCommandRouter.route("block my calendar for Team Meeting")
+        assertEquals("calendar.create", rCal.action)
+        assertEquals("Team Meeting", rCal.parameters["title"])
     }
 
     @Test

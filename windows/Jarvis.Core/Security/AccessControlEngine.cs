@@ -49,6 +49,9 @@ public sealed class AccessControlEngine
         ["browser.open_url"] = PermissionCategory.CategoryB_DeviceOperations,
         ["browser.search"] = PermissionCategory.CategoryB_DeviceOperations,
         ["browser.chatgpt"] = PermissionCategory.CategoryB_DeviceOperations,
+        ["youtube.play"] = PermissionCategory.CategoryB_DeviceOperations,
+        ["maps.route"] = PermissionCategory.CategoryB_DeviceOperations,
+        ["calendar.create"] = PermissionCategory.CategoryB_DeviceOperations,
         ["notify.send"] = PermissionCategory.CategoryB_DeviceOperations,
         ["workflow.execute"] = PermissionCategory.CategoryB_DeviceOperations,
 

@@ -42,6 +42,7 @@ import com.jarvis.ecosystem.security.OtaVerifier
 import com.jarvis.ecosystem.security.SecureVault
 import com.jarvis.ecosystem.service.JarvisDeviceAdminReceiver
 import com.jarvis.ecosystem.service.JarvisNotificationListener
+import com.jarvis.ecosystem.service.PhoneAssistantActions
 import com.jarvis.ecosystem.service.PhoneRingController
 import com.jarvis.ecosystem.ui.theme.*
 import kotlinx.coroutines.launch
@@ -234,6 +235,32 @@ fun JarvisApp(
             transcript = transcript + "JARVIS: $msg"
             logEvent("app.open", launch != null, msg)
             onSpeak(msg)
+            return
+        }
+
+        // Phone-native Siri/Alexa actions (works directly without saying "Jarvis")
+        if (intent.target == TargetDevice.Android && intent.action in setOf("call.answer", "call.decline", "call.place", "message.send", "maps.route", "youtube.play", "calendar.create", "clock.timer")) {
+            val (ok, resMsg) = when (intent.action) {
+                "call.answer" -> PhoneAssistantActions.answerIncomingCall(context)
+                "call.decline" -> PhoneAssistantActions.declineCall(context)
+                "call.place" -> PhoneAssistantActions.callContact(context, intent.parameters["target"] ?: "")
+                "message.send" -> PhoneAssistantActions.sendMessage(
+                    context,
+                    intent.parameters["recipient"] ?: "",
+                    intent.parameters["message"] ?: "",
+                    intent.parameters["whatsapp"] == "true"
+                )
+                "maps.route" -> PhoneAssistantActions.navigateTo(context, intent.parameters["destination"] ?: "")
+                "youtube.play" -> PhoneAssistantActions.playOnYouTube(context, intent.parameters["query"] ?: "")
+                "calendar.create" -> PhoneAssistantActions.createCalendarEvent(context, intent.parameters["title"] ?: "Blocked Time")
+                "clock.timer" -> PhoneAssistantActions.setTimer(context, intent.parameters["minutes"]?.toIntOrNull() ?: 5)
+                else -> Pair(false, "Unsupported phone action.")
+            }
+            commandStatusLabel = if (ok) "CONFIRMED" else "PERMISSION / ERROR"
+            val formatted = "[${if (ok) "CONFIRMED" else "FAILED"}] $resMsg"
+            transcript = transcript + "JARVIS: $formatted"
+            logEvent(intent.action, ok, resMsg)
+            onSpeak(resMsg)
             return
         }
 

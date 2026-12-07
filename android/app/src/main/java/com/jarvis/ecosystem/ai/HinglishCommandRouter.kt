@@ -40,6 +40,78 @@ object HinglishCommandRouter {
             else -> TargetDevice.Windows
         }
 
+        // Answer / Decline Call (works without saying "Jarvis": "answer this", "decline call", "call uthao")
+        if (lower == "answer" || lower == "answer this" || lower.contains("answer call") || lower.contains("pick up") || lower.contains("call utha")) {
+            return RoutedIntent(TargetDevice.Android, "call.answer", emptyMap(), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+        }
+        if (lower.contains("decline") || lower.contains("reject call") || lower.contains("cut call") || lower.contains("call kaat") || lower.contains("hang up")) {
+            return RoutedIntent(TargetDevice.Android, "call.decline", emptyMap(), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+        }
+
+        // Send Message / WhatsApp ("send message to Rahul hey bro" / "whatsapp Mom reached")
+        val msgMatch = Regex("(?i)(?:send\\s+(?:a\\s+)?(?:whatsapp\\s+)?message\\s+to|whatsapp\\s+(?:to\\s+)?|message\\s+(?:to\\s+)?)\\s*([a-zA-Z0-9+]+)\\s+(.+)").find(lower)
+        if (msgMatch != null) {
+            val recipient = msgMatch.groupValues[1].trim()
+            val body = msgMatch.groupValues[2].trim()
+            val useWa = lower.contains("whatsapp")
+            return RoutedIntent(
+                TargetDevice.Android,
+                "message.send",
+                mapOf("recipient" to recipient, "message" to body, "whatsapp" to useWa.toString()),
+                PermissionCategory.CategoryC_PersonalInformation,
+                false, text, lang
+            )
+        }
+
+        // Place Call ("call Mom", "dial 9876543210", "Rahul ko call karo")
+        val callMatch = Regex("(?i)(?:call|dial)\\s+(.+)").find(lower)
+        if (callMatch != null && !lower.contains("answer") && !lower.contains("decline")) {
+            val who = callMatch.groupValues[1].replace(Regex("(?i)\\b(karo|krdo|kro|ko|please)\\b"), "").trim()
+            if (who.isNotBlank()) {
+                return RoutedIntent(TargetDevice.Android, "call.place", mapOf("target" to who), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+            }
+        }
+
+        // Navigation & Route ("tell me the route for India Gate from my location")
+        if (lower.contains("route") || lower.contains("directions") || lower.contains("navigate to") || lower.contains("rasta")) {
+            val dest = text
+                .replace(Regex("(?i)(hey\\s+)?jarvis|tell\\s*me\\s*(the\\s*)?|route\\s*(for|to)?|directions\\s*(for|to)?|navigate\\s*to|from\\s*my\\s*location|ka\\s*rasta\\s*batao|rasta|on\\s*laptop"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim(' ', ',', '.', '?')
+            if (dest.isNotBlank()) {
+                val navTarget = if (mentionsLaptop) TargetDevice.Windows else TargetDevice.Android
+                return RoutedIntent(navTarget, "maps.route", mapOf("destination" to dest), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+            }
+        }
+
+        // Play Song / Video on YouTube ("play kesariya on youtube")
+        if ((lower.startsWith("play ") || lower.contains("song") || lower.contains("bajao")) && !lower.contains("play music") && !lower.contains("play_pause")) {
+            val query = text
+                .replace(Regex("(?i)(hey\\s+)?jarvis|\\bplay\\b|on\\s*youtube|youtube\\s*(par|pe)?|bajao|song|gaana|gana|chalao|on\\s*(my\\s*)?laptop|on\\s*(my\\s*)?phone"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim(' ', ',', '.')
+            if (query.isNotBlank()) {
+                val playTarget = if (mentionsLaptop) TargetDevice.Windows else TargetDevice.Android
+                return RoutedIntent(playTarget, "youtube.play", mapOf("query" to query), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+            }
+        }
+
+        // Calendar block ("block my calendar for Team Meeting")
+        if (lower.contains("calendar") && (lower.ContainsOr("block", "schedule", "add", "event"))) {
+            val title = text
+                .replace(Regex("(?i)(hey\\s+)?jarvis|block\\s*(my\\s*)?calendar\\s*(for|on)?|schedule|add\\s*to\\s*calendar|calendar|on\\s*laptop"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim(' ', ',', '.')
+            val calTarget = if (mentionsLaptop) TargetDevice.Windows else TargetDevice.Android
+            return RoutedIntent(calTarget, "calendar.create", mapOf("title" to title.ifBlank { "Blocked Time" }), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+        }
+
+        // Timer ("set timer for 5 minutes")
+        val timerMatch = Regex("(?i)timer\\s*(?:for\\s*)?(\\d+)").find(lower)
+        if (timerMatch != null) {
+            return RoutedIntent(TargetDevice.Android, "clock.timer", mapOf("minutes" to timerMatch.groupValues[1]), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+        }
+
         // ChatGPT with prompt: "chatgpt open krke uske andr ... likh do"
         if (lower.contains("chatgpt") || lower.contains("chat gpt")) {
             val cleaned = text
@@ -78,11 +150,11 @@ object HinglishCommandRouter {
             return RoutedIntent(target, "device.ring", emptyMap(), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
         }
 
-        if (lower.contains("unlock")) {
+        if (Regex("\\bunlock\\b").containsMatchIn(lower)) {
             return RoutedIntent(target, "device.unlock", emptyMap(), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
         }
 
-        if (lower.contains("lock")) {
+        if (Regex("\\block\\b").containsMatchIn(lower)) {
             return RoutedIntent(target, "device.lock", emptyMap(), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
         }
 
@@ -174,6 +246,8 @@ object HinglishCommandRouter {
             detectedLanguage = lang
         )
     }
+
+    private fun String.ContainsOr(vararg words: String): Boolean = words.any { this.contains(it) }
 
     private fun detectLanguage(lower: String): String {
         val hinglish = listOf("kholo", "khol", "kar do", "krdo", "kro", "kitni", "kahan", "mera", "mere", "dono", "batao", "bhejo", "dikhao", "banao", "likh")

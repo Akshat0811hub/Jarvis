@@ -88,12 +88,12 @@ public sealed class LocalAiEngine
             return new RoutedIntent(target, "system.battery", new(), PermissionCategory.CategoryA_Basic, false, text, lang);
         }
 
-        // 5. Unlock / Lock device
-        if (lower.Contains("unlock"))
+        // 5. Unlock / Lock device (word-boundary check so "block my calendar" never triggers lock)
+        if (Regex.IsMatch(lower, @"\bunlock\b"))
         {
             return new RoutedIntent(target, "device.unlock", new(), PermissionCategory.CategoryB_DeviceOperations, false, text, lang);
         }
-        if (lower.Contains("lock"))
+        if (Regex.IsMatch(lower, @"\block\b"))
         {
             return new RoutedIntent(target, "device.lock", new(), PermissionCategory.CategoryB_DeviceOperations, false, text, lang);
         }
@@ -171,6 +171,32 @@ public sealed class LocalAiEngine
                 new() { ["prompt"] = extracted },
                 PermissionCategory.CategoryB_DeviceOperations,
                 false, text, lang);
+        }
+
+        // 11.6. Play song / video on YouTube
+        if ((lower.StartsWith("play ") || lower.Contains("song") || lower.Contains("bajao")) && !lower.Contains("play music") && !lower.Contains("play_pause"))
+        {
+            string query = Regex.Replace(text, @"(?i)(hey\s+)?jarvis|\bplay\b|on\s*youtube|youtube\s*(par|pe)?|bajao|song|gaana|gana|chalao", " ");
+            query = Regex.Replace(query, @"\s+", " ").Trim();
+            if (!string.IsNullOrWhiteSpace(query))
+                return new RoutedIntent(TargetDevice.Windows, "youtube.play", new() { ["query"] = query }, PermissionCategory.CategoryB_DeviceOperations, false, text, lang);
+        }
+
+        // 11.7. Route / Directions
+        if (lower.Contains("route") || lower.Contains("directions") || lower.Contains("navigate to") || lower.Contains("rasta"))
+        {
+            string dest = Regex.Replace(text, @"(?i)(hey\s+)?jarvis|tell\s*me\s*(the\s*)?|route\s*(for|to)?|directions\s*(for|to)?|navigate\s*to|from\s*my\s*location|ka\s*rasta\s*batao|rasta", " ");
+            dest = Regex.Replace(dest, @"\s+", " ").Trim();
+            if (!string.IsNullOrWhiteSpace(dest))
+                return new RoutedIntent(TargetDevice.Windows, "maps.route", new() { ["destination"] = dest }, PermissionCategory.CategoryB_DeviceOperations, false, text, lang);
+        }
+
+        // 11.8. Calendar block
+        if (lower.Contains("calendar") && (lower.Contains("block") || lower.Contains("add") || lower.Contains("schedule") || lower.Contains("event")))
+        {
+            string title = Regex.Replace(text, @"(?i)(hey\s+)?jarvis|block\s*(my\s*)?calendar\s*(for|on)?|schedule|add\s*to\s*calendar|calendar", " ");
+            title = Regex.Replace(title, @"\s+", " ").Trim();
+            return new RoutedIntent(TargetDevice.Windows, "calendar.create", new() { ["title"] = string.IsNullOrWhiteSpace(title) ? "Blocked Time" : title }, PermissionCategory.CategoryB_DeviceOperations, false, text, lang);
         }
 
         // 12. Open allowlisted apps (Windows + Web + Android phone apps)
