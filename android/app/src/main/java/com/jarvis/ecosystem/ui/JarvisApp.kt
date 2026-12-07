@@ -93,6 +93,11 @@ fun JarvisApp(
         meshClient.onOfflineFileIndexUpdated = { snap ->
             offlineFileIndex = snap
         }
+        meshClient.onConnectionStateChanged = { st ->
+            connectionState = st
+        }
+        // Auto-connect on launch & keep permanently connected across Wi-Fi / 5G Tailscale VPN
+        meshClient.runAutoReconnectLoop { lockdownActive }
     }
 
     fun logEvent(action: String, allowed: Boolean, summary: String) {
@@ -340,22 +345,43 @@ fun JarvisApp(
                     }
 
                     JarvisScreen.DeviceManagement, JarvisScreen.ConnectionSettings -> item {
-                        GlassCard("Paired Windows Laptop & Encrypted Mesh") {
+                        GlassCard("Permanent Auto-Connect & Remote Travel (Tailscale VPN)") {
                             val lap = pairedLaptop
                             if (lap == null) {
                                 Text("No Windows laptop paired yet.", color = JarvisWarning)
                             } else {
-                                Text("Laptop: ${lap.deviceName}\nID: ${lap.deviceId}\nLAN: ${lap.lanEndpoint ?: "N/A"}\nVPN (Tailscale/WireGuard): ${lap.vpnEndpoint ?: "Not set"}\nState: $connectionState", color = TextPrimary, fontSize = 13.sp)
+                                Text(
+                                    "Laptop: ${lap.deviceName}\n" +
+                                        "ID: ${lap.deviceId}\n" +
+                                        "Home Wi-Fi LAN: ${lap.lanEndpoint ?: "N/A"}\n" +
+                                        "Remote Tailscale/VPN: ${lap.vpnEndpoint ?: "Not configured yet"}\n" +
+                                        "Live State: $connectionState (Auto-Reconnect ON)",
+                                    color = TextPrimary, fontSize = 13.sp
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = pairVpnIp,
+                                    onValueChange = { pairVpnIp = it },
+                                    label = { Text("Laptop Tailscale IP (100.x.y.z for anywhere access)") },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Button(onClick = {
+                                    pairedLaptop = meshClient.updateVpnEndpoint(pairVpnIp)
+                                    meshClient.resumeAutoConnect()
+                                    scope.launch { connectionState = meshClient.connectAndAuthenticate() }
+                                }) { Text("Save Remote VPN IP & Connect") }
                             }
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = {
+                                    meshClient.resumeAutoConnect()
                                     scope.launch { connectionState = meshClient.connectAndAuthenticate() }
-                                }) { Text("Connect / Reconnect") }
+                                }) { Text("Reconnect Now") }
                                 OutlinedButton(onClick = {
                                     meshClient.disconnect()
                                     connectionState = ConnectionState.Offline
-                                }) { Text("Disconnect") }
+                                }) { Text("Pause Connection") }
                             }
                         }
                     }

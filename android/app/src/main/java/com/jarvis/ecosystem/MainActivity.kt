@@ -84,6 +84,22 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             if (launch != null) {
                                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 runCatching { startActivity(launch) }
+                                // Also post an instant tap notification in case Android background-launch limits apply
+                                val pi = android.app.PendingIntent.getActivity(
+                                    this,
+                                    pkg.hashCode(),
+                                    launch,
+                                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                                )
+                                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                                val notif = NotificationCompat.Builder(this, JarvisConnectionService.CHANNEL_ID)
+                                    .setContentTitle("J.A.R.V.I.S. Remote Launch")
+                                    .setContentText("Tap to open $alias")
+                                    .setSmallIcon(android.R.drawable.ic_media_play)
+                                    .setContentIntent(pi)
+                                    .setAutoCancel(true)
+                                    .build()
+                                nm.notify(pkg.hashCode(), notif)
                             }
                         }
                     }

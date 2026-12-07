@@ -25,6 +25,7 @@ class JarvisMeshClient(private val vault: SecureVault) {
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
+        .pingInterval(25, TimeUnit.SECONDS)
         .build()
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -40,6 +41,21 @@ class JarvisMeshClient(private val vault: SecureVault) {
 
     var onIncomingLaptopCommand: ((CommandRequest) -> Unit)? = null
     var onOfflineFileIndexUpdated: ((FileIndexSnapshot) -> Unit)? = null
+    var onConnectionStateChanged: ((ConnectionState) -> Unit)? = null
+    @Volatile
+    private var manualDisconnect = false
+
+    fun updateVpnEndpoint(vpnIp: String?): PairedLaptop? {
+        val current = vault.loadPairedLaptop() ?: return null
+        val updated = current.copy(vpnEndpoint = vpnIp?.trim()?.ifBlank { null })
+        vault.savePairedLaptop(updated)
+        return updated
+    }
+
+    private fun setState(state: ConnectionState) {
+        currentState = state
+        onConnectionStateChanged?.invoke(state)
+    }
 
     suspend fun pairWithLaptop(
         endpointHost: String,
@@ -343,17 +359,53 @@ class JarvisMeshClient(private val vault: SecureVault) {
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                currentState = ConnectionState.Offline
+                setState(ConnectionState.Offline)
+            }
+
+            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                setState(ConnectionState.Reconnecting)
             }
         })
     }
 
+    /**
+     * Keeps the phone permanently connected to the paired Windows laptop across LAN and Tailscale VPN
+     * with automatic exponential backoff (2s -> 4s -> 8s -> 15s -> 30s).
+     */
+    suspend fun runAutoReconnectLoop(isLockdown: () -> Boolean) {
+        var backoffMs = 2000L
+        while (true) {
+            if (!manualDisconnect && !isLockdown() && vault.loadPairedLaptop() != null) {
+                val isConnected = currentState == ConnectionState.ConnectedLocally ||
+                    currentState == ConnectionState.ConnectedRemotely
+                if (!isConnected) {
+                    val next = connectAndAuthenticate()
+                    setState(next)
+                    if (next == ConnectionState.ConnectedLocally || next == ConnectionState.ConnectedRemotely) {
+                        backoffMs = 2000L
+                        runCatching { syncFileIndex() }
+                    } else {
+                        kotlinx.coroutines.delay(backoffMs)
+                        backoffMs = minOf(backoffMs * 2, 30000L)
+                        continue
+                    }
+                }
+            }
+            kotlinx.coroutines.delay(5000L)
+        }
+    }
+
+    fun resumeAutoConnect() {
+        manualDisconnect = false
+    }
+
     fun disconnect() {
+        manualDisconnect = true
         webSocket?.close(1000, "Owner disconnect")
         webSocket = null
         sessionId = null
         sessionKey = null
-        currentState = ConnectionState.Offline
+        setState(ConnectionState.Offline)
     }
 
     private fun envelopeToJson(e: EncryptedEnvelope): String = JSONObject().apply {

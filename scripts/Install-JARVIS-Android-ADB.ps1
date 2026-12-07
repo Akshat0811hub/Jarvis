@@ -4,7 +4,7 @@
     Uses official Android SDK platform-tools (adb.exe). Zero bootloader/root changes.
 #>
 param(
-    [string]$ApkPath = "$PSScriptRoot\..\dist\android\JARVIS-Android-1.2.0-signed.apk"
+    [string]$ApkPath = "$PSScriptRoot\..\dist\android\JARVIS-Android-1.3.0-signed.apk"
 )
 
 $ErrorActionPreference = "Stop"
