@@ -443,8 +443,11 @@ public partial class MainWindow : Window
     private async void BtnLockLaptop_Click(object sender, RoutedEventArgs e) =>
         await _automationEngine.ExecuteAsync(new CommandRequest(Guid.NewGuid().ToString("N"), "device.lock", new()), Environment.MachineName, false);
 
-    private void ChkPauseLocation_Changed(object sender, RoutedEventArgs e) =>
-        _locationService.IsLocationSharingPaused = ChkPauseLocation.IsChecked == true;
+    private void ChkPauseLocation_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_locationService is not null)
+            _locationService.IsLocationSharingPaused = ChkPauseLocation.IsChecked == true;
+    }
 
     private async void BtnHashFile_Click(object sender, RoutedEventArgs e)
     {
@@ -471,11 +474,15 @@ public partial class MainWindow : Window
             : $"Ollama ONLINE, no models pulled yet. Run: ollama pull {_hardwareProfile.RecommendedOllamaModel}";
     }
 
-    private void ChkSpeakResponses_Changed(object sender, RoutedEventArgs e) =>
-        _aiEngine.SpeakResponses = ChkSpeakResponses.IsChecked == true;
+    private void ChkSpeakResponses_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_aiEngine is not null)
+            _aiEngine.SpeakResponses = ChkSpeakResponses.IsChecked == true;
+    }
 
     private void PermissionToggle_Click(object sender, RoutedEventArgs e)
     {
+        if (_accessControl is null) return;
         _accessControl.SetCategoryEnabled(PermissionCategory.CategoryA_Basic, ChkCatA.IsChecked == true);
         _accessControl.SetCategoryEnabled(PermissionCategory.CategoryB_DeviceOperations, ChkCatB.IsChecked == true);
         _accessControl.SetCategoryEnabled(PermissionCategory.CategoryC_PersonalInformation, ChkCatC.IsChecked == true);
