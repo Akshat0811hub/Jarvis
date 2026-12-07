@@ -145,6 +145,8 @@ public sealed class JarvisMeshServer : IDisposable
         app.MapPost("/api/v1/pair/request", HandlePairingRequestAsync);
         app.MapPost("/api/v1/session/handshake", HandleSessionHandshakeAsync);
         app.MapPost("/api/v1/envelope", HandleEncryptedEnvelopeAsync);
+        app.MapGet("/api/v1/ota/latest", HandleOtaLatestAsync);
+        app.MapGet("/api/v1/ota/download", HandleOtaDownloadAsync);
         app.Map("/ws/v1/mesh", async ctx => await HandleWebSocketAsync(ctx, _cts.Token));
 
         _webApp = app;
@@ -673,6 +675,69 @@ public sealed class JarvisMeshServer : IDisposable
         if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
         byte[] b = ip.GetAddressBytes();
         return b.Length == 4 && b[0] == 100 && b[1] >= 64 && b[1] <= 127;
+    }
+
+    private static FileInfo? FindLatestSignedApk()
+    {
+        string[] searchDirs =
+        [
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ProjectJARVIS", "ota"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Jarvis", "dist", "android")
+        ];
+        return searchDirs
+            .Where(Directory.Exists)
+            .SelectMany(d => Directory.EnumerateFiles(d, "JARVIS-Android-*-signed.apk"))
+            .Select(p => new FileInfo(p))
+            .OrderByDescending(f => f.LastWriteTimeUtc)
+            .FirstOrDefault();
+    }
+
+    private static (int VersionCode, string VersionName) ParseApkVersion(string fileName)
+    {
+        // e.g. JARVIS-Android-1.5.0-signed.apk -> versionName 1.5.0, versionCode 10500
+        var m = System.Text.RegularExpressions.Regex.Match(fileName, @"(\d+)\.(\d+)\.(\d+)");
+        if (!m.Success) return (1, "1.0.0");
+        int major = int.Parse(m.Groups[1].Value);
+        int minor = int.Parse(m.Groups[2].Value);
+        int patch = int.Parse(m.Groups[3].Value);
+        return (major * 10000 + minor * 100 + patch, $"{major}.{minor}.{patch}");
+    }
+
+    private async Task HandleOtaLatestAsync(HttpContext ctx)
+    {
+        var apk = FindLatestSignedApk();
+        if (apk is null)
+        {
+            ctx.Response.StatusCode = 404;
+            await WriteJsonAsync(ctx.Response, new { error = "No signed Android APK found on laptop." });
+            return;
+        }
+        var (vCode, vName) = ParseApkVersion(apk.Name);
+        string sha = await CryptoEngine.ComputeFileSha256HexAsync(apk.FullName);
+        await WriteJsonAsync(ctx.Response, new
+        {
+            versionCode = vCode,
+            versionName = vName,
+            fileName = apk.Name,
+            sizeBytes = apk.Length,
+            sha256Hex = sha,
+            updatedAtUtc = apk.LastWriteTimeUtc
+        });
+    }
+
+    private async Task HandleOtaDownloadAsync(HttpContext ctx)
+    {
+        var apk = FindLatestSignedApk();
+        if (apk is null)
+        {
+            ctx.Response.StatusCode = 404;
+            await WriteJsonAsync(ctx.Response, new { error = "No signed Android APK available." });
+            return;
+        }
+        ctx.Response.ContentType = "application/vnd.android.package-archive";
+        ctx.Response.ContentLength = apk.Length;
+        ctx.Response.Headers["Content-Disposition"] = $"attachment; filename=\"{apk.Name}\"";
+        await ctx.Response.SendFileAsync(apk.FullName);
     }
 
     public void Dispose()

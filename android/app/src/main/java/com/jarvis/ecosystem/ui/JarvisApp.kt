@@ -90,6 +90,22 @@ fun JarvisApp(
     var fileTransferStatus by remember { mutableStateOf("") }
     var chatGptPromptInput by remember { mutableStateOf("") }
     var webSearchInput by remember { mutableStateOf("") }
+    var otaStatus by remember { mutableStateOf("Installed: v1.5.0 • Private OTA Ready") }
+    var availableOta by remember { mutableStateOf<JarvisMeshClient.OtaReleaseInfo?>(null) }
+    val currentAppVersionCode = 10500
+
+    LaunchedEffect(connectionState) {
+        if (connectionState == ConnectionState.ConnectedLocally || connectionState == ConnectionState.ConnectedRemotely) {
+            meshClient.checkOtaUpdate().onSuccess { info ->
+                if (info.versionCode > currentAppVersionCode) {
+                    availableOta = info
+                    otaStatus = "New update v${info.versionName} available from your laptop!"
+                } else {
+                    otaStatus = "Up to date (v1.5.0) • Laptop latest: v${info.versionName}"
+                }
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         meshClient.onOfflineFileIndexUpdated = { snap -> offlineFileIndex = snap }
@@ -550,6 +566,35 @@ fun JarvisApp(
                                     meshClient.disconnect()
                                     connectionState = ConnectionState.Offline
                                 }) { Text("Pause Connection") }
+                            }
+                            Spacer(Modifier.height(14.dp))
+                            Text("Private One-Tap OTA Self-Updater (No USB / No Manual Copy)", color = ElectricCyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text(otaStatus, color = TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp))
+                            Button(onClick = {
+                                scope.launch {
+                                    otaStatus = "Checking laptop for latest signed APK..."
+                                    meshClient.checkOtaUpdate().onSuccess { info ->
+                                        otaStatus = "Downloading v${info.versionName} (${info.sizeBytes / (1024 * 1024)} MB) & verifying SHA-256..."
+                                        val otaDir = java.io.File(context.cacheDir, "ota")
+                                        meshClient.downloadVerifiedOtaApk(otaDir, info.sha256Hex, info.fileName)
+                                            .onSuccess { apkFile ->
+                                                otaStatus = "SHA-256 verified! Opening Android installer..."
+                                                val uri = androidx.core.content.FileProvider.getUriForFile(
+                                                    context,
+                                                    "${context.packageName}.fileprovider",
+                                                    apkFile
+                                                )
+                                                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                                    setDataAndType(uri, "application/vnd.android.package-archive")
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                                runCatching { context.startActivity(installIntent) }
+                                            }
+                                            .onFailure { otaStatus = "Update failed: ${it.message}" }
+                                    }.onFailure { otaStatus = "OTA check failed: ${it.message}" }
+                                }
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Text(if (availableOta != null) "Install v${availableOta!!.versionName} Update Now" else "Check & Pull Latest Update from Laptop")
                             }
                         }
                     }

@@ -227,6 +227,59 @@ class JarvisMeshClient(private val vault: SecureVault) {
         sendEncryptedMessage("LocationUpdate", payload)
     }
 
+    data class OtaReleaseInfo(
+        val versionCode: Int,
+        val versionName: String,
+        val fileName: String,
+        val sizeBytes: Long,
+        val sha256Hex: String
+    )
+
+    suspend fun checkOtaUpdate(): Result<OtaReleaseInfo> = withContext(Dispatchers.IO) {
+        val base = activeEndpoint ?: return@withContext Result.failure(IllegalStateException("Connect to laptop first."))
+        try {
+            val req = Request.Builder().url("$base/api/v1/ota/latest").get().build()
+            http.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: ""
+                if (!resp.isSuccessful) return@withContext Result.failure(IllegalStateException("OTA check failed (${resp.code})"))
+                val o = JSONObject(text)
+                Result.success(
+                    OtaReleaseInfo(
+                        versionCode = o.getInt("versionCode"),
+                        versionName = o.getString("versionName"),
+                        fileName = o.getString("fileName"),
+                        sizeBytes = o.getLong("sizeBytes"),
+                        sha256Hex = o.getString("sha256Hex")
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun downloadVerifiedOtaApk(otaDir: java.io.File, expectedSha256Hex: String, fileName: String): Result<java.io.File> =
+        withContext(Dispatchers.IO) {
+            val base = activeEndpoint ?: return@withContext Result.failure(IllegalStateException("Connect to laptop first."))
+            try {
+                otaDir.mkdirs()
+                val outFile = java.io.File(otaDir, fileName)
+                val req = Request.Builder().url("$base/api/v1/ota/download").get().build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@withContext Result.failure(IllegalStateException("OTA download failed (${resp.code})"))
+                    val bytes = resp.body?.bytes() ?: throw IllegalStateException("Empty APK body.")
+                    val actualSha = JarvisCryptoEngine.sha256Hex(bytes)
+                    if (!actualSha.equals(expectedSha256Hex, ignoreCase = true)) {
+                        throw SecurityException("APK SHA-256 verification failed! Update aborted for safety.")
+                    }
+                    outFile.writeBytes(bytes)
+                }
+                Result.success(outFile)
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
     suspend fun syncFileIndex(): Result<FileIndexSnapshot> = withContext(Dispatchers.IO) {
         sendCommand(CommandRequest(UUID.randomUUID().toString(), "files.index")).mapCatching { res ->
             val raw = res.dataJson ?: throw IllegalStateException("Empty file index response.")
