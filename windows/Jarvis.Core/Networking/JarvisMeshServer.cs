@@ -28,6 +28,7 @@ public sealed class JarvisMeshServer : IDisposable
     private readonly DesktopAutomationEngine _automation;
     private readonly WindowsLocationService _locationService;
     private readonly LocalAiEngine _aiEngine;
+    private readonly FileIndexSyncEngine _fileIndexEngine;
 
     private HttpListener? _listener;
     private UdpClient? _udpBeacon;
@@ -70,8 +71,15 @@ public sealed class JarvisMeshServer : IDisposable
         _automation = automation;
         _locationService = locationService;
         _aiEngine = aiEngine;
+        _fileIndexEngine = new FileIndexSyncEngine(
+            identity.LocalIdentity.DeviceId,
+            identity.LocalIdentity.DeviceName,
+            automation.AllowedFolders);
+        _fileIndexEngine.OnIndexUpdated += snapshot => _ = BroadcastFileIndexAsync(snapshot);
         Port = port;
     }
+
+    public FileIndexSyncEngine FileIndexEngine => _fileIndexEngine;
 
     public PairingOffer GenerateNewPairingOffer()
     {
@@ -118,12 +126,14 @@ public sealed class JarvisMeshServer : IDisposable
         }
 
         OnServerLog?.Invoke($"JARVIS Mesh Server listening on port {Port} (Private LAN & WireGuard/Tailscale only).");
+        _fileIndexEngine.StartWatching();
         _ = Task.Run(() => AcceptLoopAsync(_cts.Token));
         _ = Task.Run(() => RunLanDiscoveryBeaconAsync(_cts.Token));
     }
 
     public void Stop()
     {
+        _fileIndexEngine.StopWatching();
         _cts?.Cancel();
         try { _listener?.Stop(); } catch { }
         try { _udpBeacon?.Close(); } catch { }
@@ -401,6 +411,15 @@ public sealed class JarvisMeshServer : IDisposable
                     var loc = await _locationService.GetCurrentLocationAsync();
                     cmdRes = new CommandResponse(cmdReq.CommandId, true, $"Laptop location status: {loc.Status}", JsonSerializer.Serialize(loc), Category: PermissionCategory.CategoryC_PersonalInformation);
                 }
+                else if (cmdReq.Action.Equals("files.index", StringComparison.OrdinalIgnoreCase))
+                {
+                    var snap = _fileIndexEngine.RefreshNow();
+                    cmdRes = new CommandResponse(cmdReq.CommandId, true, $"Indexed {snap.TotalFiles} allowlisted files.", JsonSerializer.Serialize(snap), Category: PermissionCategory.CategoryC_PersonalInformation);
+                }
+                else if (cmdReq.Action.Equals("files.download", StringComparison.OrdinalIgnoreCase))
+                {
+                    cmdRes = await HandleDownloadFileAsync(cmdReq);
+                }
                 else if (cmdReq.Action.Equals("ai.chat", StringComparison.OrdinalIgnoreCase))
                 {
                     string prompt = cmdReq.Parameters.GetValueOrDefault("prompt", "");
@@ -639,9 +658,68 @@ public sealed class JarvisMeshServer : IDisposable
         return b.Length == 4 && b[0] == 100 && b[1] >= 64 && b[1] <= 127;
     }
 
+    private async Task<CommandResponse> HandleDownloadFileAsync(CommandRequest req)
+    {
+        try
+        {
+            string folder = req.Parameters.GetValueOrDefault("folder", "downloads");
+            string relPath = req.Parameters.GetValueOrDefault("file", "");
+            string safePath = _automation.ResolveSafePath(folder, relPath);
+            if (!File.Exists(safePath))
+                return new CommandResponse(req.CommandId, false, $"File '{relPath}' not found in {folder}.", Category: PermissionCategory.CategoryC_PersonalInformation);
+
+            var fi = new FileInfo(safePath);
+            if (fi.Length > 10 * 1024 * 1024)
+                return new CommandResponse(req.CommandId, false, "File exceeds 10 MB direct transfer limit.", Category: PermissionCategory.CategoryC_PersonalInformation);
+
+            byte[] bytes = await File.ReadAllBytesAsync(safePath);
+            string sha = CryptoEngine.ComputeSha256Hex(bytes);
+            var payload = new
+            {
+                fileName = fi.Name,
+                folderAlias = folder,
+                relativePath = relPath,
+                sizeBytes = bytes.Length,
+                sha256Hex = sha,
+                dataBase64 = Convert.ToBase64String(bytes)
+            };
+            return new CommandResponse(req.CommandId, true, $"Sent '{fi.Name}' ({bytes.Length} bytes, SHA-256 verified).", JsonSerializer.Serialize(payload), Category: PermissionCategory.CategoryC_PersonalInformation);
+        }
+        catch (UnauthorizedAccessException uex)
+        {
+            return new CommandResponse(req.CommandId, false, uex.Message, Category: PermissionCategory.CategoryC_PersonalInformation);
+        }
+    }
+
+    public async Task BroadcastFileIndexAsync(FileIndexSnapshot snapshot)
+    {
+        string json = JsonSerializer.Serialize(snapshot);
+        foreach (var kv in _connectedSockets)
+        {
+            if (kv.Value.State != WebSocketState.Open) continue;
+            var session = _accessControl.GetActiveSessions().FirstOrDefault(s => s.PeerDeviceId == kv.Key);
+            if (session is null) continue;
+            try
+            {
+                var env = CryptoEngine.SealEnvelope(
+                    senderDeviceId: _identity.LocalIdentity.DeviceId,
+                    targetDeviceId: kv.Key,
+                    sessionId: session.SessionId,
+                    messageType: "FileIndexUpdate",
+                    plaintextJson: json,
+                    sessionKey: session.SharedSecretKey,
+                    senderSigningPrivatePkcs8: _identity.SigningPrivateKeyPkcs8);
+                byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(env));
+                await kv.Value.SendAsync(bytes, WebSocketMessageType.Text, true, CancellationToken.None);
+            }
+            catch { }
+        }
+    }
+
     public void Dispose()
     {
         Stop();
+        _fileIndexEngine.Dispose();
         _cts?.Dispose();
     }
 }

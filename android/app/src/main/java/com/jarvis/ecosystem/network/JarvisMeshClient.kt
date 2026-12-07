@@ -39,6 +39,7 @@ class JarvisMeshClient(private val vault: SecureVault) {
     private var webSocket: WebSocket? = null
 
     var onIncomingLaptopCommand: ((CommandRequest) -> Unit)? = null
+    var onOfflineFileIndexUpdated: ((FileIndexSnapshot) -> Unit)? = null
 
     suspend fun pairWithLaptop(
         endpointHost: String,
@@ -210,6 +211,38 @@ class JarvisMeshClient(private val vault: SecureVault) {
         sendEncryptedMessage("LocationUpdate", payload)
     }
 
+    suspend fun syncFileIndex(): Result<FileIndexSnapshot> = withContext(Dispatchers.IO) {
+        sendCommand(CommandRequest(UUID.randomUUID().toString(), "files.index")).mapCatching { res ->
+            val raw = res.dataJson ?: throw IllegalStateException("Empty file index response.")
+            vault.saveOfflineFileIndex(raw)
+            val snap = vault.loadOfflineFileIndex() ?: throw IllegalStateException("Failed to parse file index.")
+            onOfflineFileIndexUpdated?.invoke(snap)
+            snap
+        }
+    }
+
+    suspend fun downloadFileFromLaptop(folderAlias: String, relativePath: String): Result<Pair<String, ByteArray>> =
+        withContext(Dispatchers.IO) {
+            sendCommand(
+                CommandRequest(
+                    commandId = UUID.randomUUID().toString(),
+                    action = "files.download",
+                    parameters = mapOf("folder" to folderAlias, "file" to relativePath)
+                )
+            ).mapCatching { res ->
+                if (!res.success || res.dataJson == null) throw IllegalStateException(res.message)
+                val o = JSONObject(res.dataJson)
+                val fileName = o.getString("fileName")
+                val expectedSha = o.getString("sha256Hex")
+                val bytes = Base64.getDecoder().decode(o.getString("dataBase64"))
+                val actualSha = JarvisCryptoEngine.sha256Hex(bytes)
+                if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                    throw SecurityException("SHA-256 verification failed for downloaded file '$fileName'.")
+                }
+                Pair(fileName, bytes)
+            }
+        }
+
     suspend fun uploadEncryptedFile(fileName: String, bytes: ByteArray, targetFolderAlias: String = "downloads"): Result<String> =
         withContext(Dispatchers.IO) {
             val sha = JarvisCryptoEngine.sha256Hex(bytes)
@@ -288,7 +321,12 @@ class JarvisMeshClient(private val vault: SecureVault) {
                     val env = jsonToEnvelope(text)
                     val laptopSignPub = Base64.getDecoder().decode(laptop.signingPublicKeyBase64)
                     val opened = JarvisCryptoEngine.openEnvelope(env, key, laptopSignPub)
-                    if (env.messageType == "CommandRequest") {
+                    if (env.messageType == "FileIndexUpdate") {
+                        vault.saveOfflineFileIndex(opened)
+                        vault.loadOfflineFileIndex()?.let { snap ->
+                            onOfflineFileIndexUpdated?.invoke(snap)
+                        }
+                    } else if (env.messageType == "CommandRequest") {
                         val obj = JSONObject(opened)
                         val params = mutableMapOf<String, String>()
                         val pObj = obj.optJSONObject("Parameters")

@@ -6,7 +6,11 @@ import android.os.Build
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.jarvis.ecosystem.model.DeviceIdentity
+import com.jarvis.ecosystem.model.FileIndexEntry
+import com.jarvis.ecosystem.model.FileIndexSnapshot
 import com.jarvis.ecosystem.model.PairedLaptop
+import com.jarvis.ecosystem.model.PendingFileRequest
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
 import java.util.UUID
@@ -129,5 +133,89 @@ class SecureVault(context: Context) {
 
     fun clearLocationHistory() {
         prefs.edit().remove("location_history").apply()
+    }
+
+    /**
+     * Saves the encrypted laptop file catalog locally so it remains browsable and searchable
+     * even after the Windows laptop is completely powered off.
+     */
+    fun saveOfflineFileIndex(rawSnapshotJson: String) {
+        prefs.edit().putString("offline_laptop_file_index", rawSnapshotJson).apply()
+    }
+
+    fun loadOfflineFileIndex(): FileIndexSnapshot? {
+        val raw = prefs.getString("offline_laptop_file_index", null) ?: return null
+        return try {
+            val o = JSONObject(raw)
+            val arr = o.optJSONArray("Files") ?: JSONArray()
+            val list = mutableListOf<FileIndexEntry>()
+            for (i in 0 until arr.length()) {
+                val item = arr.getJSONObject(i)
+                list.add(
+                    FileIndexEntry(
+                        folderAlias = item.optString("FolderAlias"),
+                        fileName = item.optString("FileName"),
+                        relativePath = item.optString("RelativePath"),
+                        sizeBytes = item.optLong("SizeBytes"),
+                        lastModifiedUtc = item.optString("LastModifiedUtc"),
+                        extension = item.optString("Extension")
+                    )
+                )
+            }
+            FileIndexSnapshot(
+                deviceId = o.optString("DeviceId"),
+                deviceName = o.optString("DeviceName", "Windows Laptop"),
+                capturedAtUtc = o.optString("CapturedAtUtc"),
+                files = list
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun addPendingFileRequest(req: PendingFileRequest) {
+        val arr = JSONArray(prefs.getString("pending_file_requests", "[]") ?: "[]")
+        val obj = JSONObject().apply {
+            put("id", req.id)
+            put("folderAlias", req.folderAlias)
+            put("relativePath", req.relativePath)
+            put("fileName", req.fileName)
+            put("requestedAtUtc", req.requestedAtUtc)
+        }
+        arr.put(obj)
+        prefs.edit().putString("pending_file_requests", arr.toString()).apply()
+    }
+
+    fun loadPendingFileRequests(): List<PendingFileRequest> {
+        val arr = JSONArray(prefs.getString("pending_file_requests", "[]") ?: "[]")
+        val list = mutableListOf<PendingFileRequest>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            list.add(
+                PendingFileRequest(
+                    id = o.optString("id"),
+                    folderAlias = o.optString("folderAlias"),
+                    relativePath = o.optString("relativePath"),
+                    fileName = o.optString("fileName"),
+                    requestedAtUtc = o.optString("requestedAtUtc")
+                )
+            )
+        }
+        return list
+    }
+
+    fun removePendingFileRequest(id: String) {
+        val remaining = loadPendingFileRequests().filterNot { it.id == id }
+        val arr = JSONArray()
+        remaining.forEach { req ->
+            arr.put(JSONObject().apply {
+                put("id", req.id)
+                put("folderAlias", req.folderAlias)
+                put("relativePath", req.relativePath)
+                put("fileName", req.fileName)
+                put("requestedAtUtc", req.requestedAtUtc)
+            })
+        }
+        prefs.edit().putString("pending_file_requests", arr.toString()).apply()
     }
 }

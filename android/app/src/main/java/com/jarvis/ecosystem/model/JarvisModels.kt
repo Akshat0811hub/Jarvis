@@ -142,3 +142,27 @@ data class AutomationRoutine(
     val description: String,
     val steps: List<Pair<String, Map<String, String>>>
 )
+
+data class FileIndexEntry(
+    val folderAlias: String,
+    val fileName: String,
+    val relativePath: String,
+    val sizeBytes: Long,
+    val lastModifiedUtc: String,
+    val extension: String
+)
+
+data class FileIndexSnapshot(
+    val deviceId: String,
+    val deviceName: String,
+    val capturedAtUtc: String,
+    val files: List<FileIndexEntry>
+)
+
+data class PendingFileRequest(
+    val id: String,
+    val folderAlias: String,
+    val relativePath: String,
+    val fileName: String,
+    val requestedAtUtc: String
+)

@@ -84,6 +84,16 @@ fun JarvisApp(
     var preferLocalAi by remember { mutableStateOf(true) }
     var allowCloudFallback by remember { mutableStateOf(false) }
     var memories by remember { mutableStateOf(vault.loadMemories()) }
+    var offlineFileIndex by remember { mutableStateOf(vault.loadOfflineFileIndex()) }
+    var pendingFileRequests by remember { mutableStateOf(vault.loadPendingFileRequests()) }
+    var fileSearchQuery by remember { mutableStateOf("") }
+    var fileTransferStatus by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        meshClient.onOfflineFileIndexUpdated = { snap ->
+            offlineFileIndex = snap
+        }
+    }
 
     fun logEvent(action: String, allowed: Boolean, summary: String) {
         activityLogs = listOf(ActivityLogItem(Instant.now().toString(), vault.localIdentity.deviceName, action, allowed, summary)) + activityLogs.take(49)
@@ -460,18 +470,149 @@ fun JarvisApp(
                         }
                     }
 
-                    JarvisScreen.FileSharing -> item {
-                        GlassCard("Encrypted File Sharing (SHA-256 Verified)") {
-                            Text("Transfers files directly to your Windows laptop's allowlisted Downloads folder using AES-256-GCM chunk encryption.", color = TextSecondary, fontSize = 12.sp)
-                            Spacer(Modifier.height(10.dp))
-                            Button(onClick = {
-                                scope.launch {
-                                    val sample = "Encrypted note from OnePlus 13 at ${Instant.now()}".toByteArray()
-                                    meshClient.uploadEncryptedFile("OnePlus13_Note_${System.currentTimeMillis()}.txt", sample, "downloads")
-                                        .onSuccess { logEvent("files.transfer", true, it) }
-                                        .onFailure { logEvent("files.transfer", false, it.message ?: "Transfer failed") }
+                    JarvisScreen.FileSharing -> {
+                        item {
+                            GlassCard("Offline Laptop File Index (Works Even When Laptop Is OFF)") {
+                                val snap = offlineFileIndex
+                                Text(
+                                    text = if (snap != null) {
+                                        "Synced ${snap.files.size} allowlisted files from ${snap.deviceName}\nLast updated: ${snap.capturedAtUtc}\nStatus: ${if (connectionState == ConnectionState.ConnectedLocally || connectionState == ConnectionState.ConnectedRemotely) "Live Auto-Sync Active" else "Offline Cached Mode (Laptop Off/Asleep)"}"
+                                    } else {
+                                        "No laptop file index cached yet. Connect to your laptop once to sync allowlisted folders automatically."
+                                    },
+                                    color = TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = fileSearchQuery,
+                                    onValueChange = { fileSearchQuery = it },
+                                    label = { Text("Search laptop files (works offline!)") },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = {
+                                        scope.launch {
+                                            fileTransferStatus = "Syncing allowlisted folders from laptop..."
+                                            meshClient.syncFileIndex()
+                                                .onSuccess {
+                                                    offlineFileIndex = it
+                                                    fileTransferStatus = "Synced ${it.files.size} files at ${it.capturedAtUtc}."
+                                                }
+                                                .onFailure { fileTransferStatus = "Laptop offline (${it.message}). Showing last cached index." }
+                                        }
+                                    }) { Text("Sync Index Now") }
+                                    OutlinedButton(onClick = {
+                                        scope.launch {
+                                            val sample = "Encrypted note from OnePlus 13 at ${Instant.now()}".toByteArray()
+                                            meshClient.uploadEncryptedFile("OnePlus13_Note_${System.currentTimeMillis()}.txt", sample, "downloads")
+                                                .onSuccess { fileTransferStatus = "Uploaded encrypted file: $it" }
+                                                .onFailure { fileTransferStatus = "Upload failed (laptop offline): ${it.message}" }
+                                        }
+                                    }) { Text("Send Test File") }
                                 }
-                            }) { Text("Send Test Encrypted File to Laptop") }
+                                if (fileTransferStatus.isNotBlank()) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(fileTransferStatus, color = ElectricCyan, fontSize = 12.sp)
+                                }
+                            }
+                        }
+
+                        if (pendingFileRequests.isNotEmpty()) {
+                            item {
+                                GlassCard("Queued File Requests (Auto-Fetch When Laptop Wakes)") {
+                                    pendingFileRequests.forEach { req ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(req.fileName, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                                Text("${req.folderAlias}/${req.relativePath}", color = TextSecondary, fontSize = 11.sp)
+                                            }
+                                            TextButton(onClick = {
+                                                vault.removePendingFileRequest(req.id)
+                                                pendingFileRequests = vault.loadPendingFileRequests()
+                                            }) { Text("Remove", color = JarvisDanger, fontSize = 11.sp) }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Button(onClick = {
+                                        scope.launch {
+                                            var done = 0
+                                            for (req in pendingFileRequests) {
+                                                meshClient.downloadFileFromLaptop(req.folderAlias, req.relativePath).onSuccess { (name, bytes) ->
+                                                    val outFile = java.io.File(context.getExternalFilesDir(null), name)
+                                                    outFile.writeBytes(bytes)
+                                                    vault.removePendingFileRequest(req.id)
+                                                    done++
+                                                }
+                                            }
+                                            pendingFileRequests = vault.loadPendingFileRequests()
+                                            fileTransferStatus = "Fulfilled $done queued file(s) with SHA-256 verification."
+                                        }
+                                    }) { Text("Fulfill Queued Requests Now") }
+                                }
+                            }
+                        }
+
+                        val filteredFiles = (offlineFileIndex?.files ?: emptyList()).filter {
+                            fileSearchQuery.isBlank() ||
+                                it.fileName.contains(fileSearchQuery, ignoreCase = true) ||
+                                it.folderAlias.contains(fileSearchQuery, ignoreCase = true)
+                        }.take(30)
+
+                        if (filteredFiles.isNotEmpty()) {
+                            item {
+                                GlassCard("Cached Laptop Files (${filteredFiles.size})") {
+                                    filteredFiles.forEach { f ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(f.fileName, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                                Text("[${f.folderAlias}] • ${f.sizeBytes / 1024} KB • ${f.lastModifiedUtc.take(19)}", color = TextSecondary, fontSize = 11.sp)
+                                            }
+                                            TextButton(onClick = {
+                                                val isOnline = connectionState == ConnectionState.ConnectedLocally || connectionState == ConnectionState.ConnectedRemotely
+                                                if (isOnline) {
+                                                    scope.launch {
+                                                        meshClient.downloadFileFromLaptop(f.folderAlias, f.relativePath)
+                                                            .onSuccess { (name, bytes) ->
+                                                                val outFile = java.io.File(context.getExternalFilesDir(null), name)
+                                                                outFile.writeBytes(bytes)
+                                                                fileTransferStatus = "Downloaded '$name' (${bytes.size / 1024} KB, SHA-256 verified) to ${outFile.absolutePath}"
+                                                            }
+                                                            .onFailure { fileTransferStatus = "Download failed: ${it.message}" }
+                                                    }
+                                                } else {
+                                                    vault.addPendingFileRequest(
+                                                        PendingFileRequest(
+                                                            id = UUID.randomUUID().toString(),
+                                                            folderAlias = f.folderAlias,
+                                                            relativePath = f.relativePath,
+                                                            fileName = f.fileName,
+                                                            requestedAtUtc = Instant.now().toString()
+                                                        )
+                                                    )
+                                                    pendingFileRequests = vault.loadPendingFileRequests()
+                                                    fileTransferStatus = "Laptop is OFF — queued '${f.fileName}' to auto-fetch when laptop wakes."
+                                                }
+                                            }) {
+                                                Text(
+                                                    if (connectionState == ConnectionState.ConnectedLocally || connectionState == ConnectionState.ConnectedRemotely) "Get" else "Queue",
+                                                    color = ElectricCyan,
+                                                    fontSize = 12.sp
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 

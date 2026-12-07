@@ -53,6 +53,8 @@ public sealed class AccessControlEngine
         ["files.summarize"] = PermissionCategory.CategoryC_PersonalInformation,
         ["files.create_note"] = PermissionCategory.CategoryC_PersonalInformation,
         ["files.open"] = PermissionCategory.CategoryC_PersonalInformation,
+        ["files.index"] = PermissionCategory.CategoryC_PersonalInformation,
+        ["files.download"] = PermissionCategory.CategoryC_PersonalInformation,
         ["screen.capture"] = PermissionCategory.CategoryC_PersonalInformation,
 
         // Category D: Sensitive Actions

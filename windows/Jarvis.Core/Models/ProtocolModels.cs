@@ -181,6 +181,23 @@ public sealed record FileTransferManifest(
     string TargetFolderAlias
 );
 
+public sealed record FileIndexEntry(
+    string FolderAlias,
+    string FileName,
+    string RelativePath,
+    long SizeBytes,
+    DateTimeOffset LastModifiedUtc,
+    string Extension
+);
+
+public sealed record FileIndexSnapshot(
+    string DeviceId,
+    string DeviceName,
+    DateTimeOffset CapturedAtUtc,
+    int TotalFiles,
+    List<FileIndexEntry> Files
+);
+
 public sealed record ActivityLogEntry(
     long Id,
     DateTimeOffset TimestampUtc,

@@ -225,4 +225,22 @@ public sealed class JarvisEcosystemTests : IDisposable
         Assert.Equal(1, deleted);
         Assert.Empty(_database.GetLocationHistory("oneplus-13", 10));
     }
+
+    [Fact]
+    public void FileIndexSyncEngine_IndexesAllowlistedFolderEditsAccurately()
+    {
+        string docsDir = Path.Combine(_tempDir, "allow_docs");
+        Directory.CreateDirectory(docsDir);
+        string sampleFile = Path.Combine(docsDir, "Resume_Updated.pdf");
+        File.WriteAllText(sampleFile, "Updated resume content");
+
+        using var syncEngine = new FileIndexSyncEngine(
+            "win-test",
+            "TestLaptop",
+            new Dictionary<string, string> { ["documents"] = docsDir });
+
+        var snap = syncEngine.RefreshNow();
+        Assert.Equal(1, snap.TotalFiles);
+        Assert.Contains(snap.Files, f => f.FileName == "Resume_Updated.pdf" && f.FolderAlias == "documents");
+    }
 }
