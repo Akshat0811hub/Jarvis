@@ -24,6 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 class JarvisConnectionService : Service() {
     companion object {
         const val CHANNEL_ID = "jarvis_mesh_status"
+        const val ALERTS_CHANNEL_ID = "jarvis_remote_alerts"
         const val NOTIF_ID = 1001
     }
 
@@ -44,9 +45,13 @@ class JarvisConnectionService : Service() {
 
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(CHANNEL_ID, "JARVIS Connection Status", NotificationManager.IMPORTANCE_LOW)
             val nm = getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(ch)
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "J.A.R.V.I.S. Connection Status", NotificationManager.IMPORTANCE_LOW)
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(ALERTS_CHANNEL_ID, "J.A.R.V.I.S. Remote Actions & Alerts", NotificationManager.IMPORTANCE_HIGH)
+            )
         }
     }
 }

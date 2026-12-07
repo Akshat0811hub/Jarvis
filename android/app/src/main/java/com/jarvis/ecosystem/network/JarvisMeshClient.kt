@@ -604,6 +604,30 @@ class JarvisMeshClient(private val vault: SecureVault) {
         manualDisconnect = false
     }
 
+    fun sendCommandResponseOverWebSocket(commandId: String, success: Boolean, message: String) {
+        val ws = webSocket ?: return
+        val laptop = vault.loadPairedLaptop() ?: return
+        val sid = sessionId ?: return
+        val key = sessionKey ?: return
+        runCatching {
+            val payload = JSONObject().apply {
+                put("CommandId", commandId)
+                put("Success", success)
+                put("Message", message)
+            }.toString()
+            val env = JarvisCryptoEngine.sealEnvelope(
+                senderDeviceId = vault.localIdentity.deviceId,
+                targetDeviceId = laptop.deviceId,
+                sessionId = sid,
+                messageType = "CommandResponse",
+                plaintextJson = payload,
+                sessionKey = key,
+                senderSigningPrivatePkcs8 = vault.signingPrivatePkcs8
+            )
+            ws.send(envelopeToJson(env))
+        }
+    }
+
     fun disconnect() {
         manualDisconnect = true
         clearActiveTunnel(if (vault.isLockdownActive()) ConnectionState.AccessDenied else ConnectionState.Offline, "Owner disconnect")

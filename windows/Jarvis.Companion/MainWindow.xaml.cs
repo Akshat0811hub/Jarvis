@@ -79,6 +79,15 @@ public partial class MainWindow : Window
         _meshServer.OnPairingApprovalRequested = HandlePairingApprovalAsync;
         _meshServer.OnConnectionStateChanged += (state, note) => Dispatcher.Invoke(() => UpdateConnectionVisuals(state, note));
         _meshServer.OnPeerLocationUpdated += loc => Dispatcher.Invoke(() => UpdatePhoneLocationCard(loc));
+        _meshServer.OnPeerCommandResponse += (deviceName, resp) => Dispatcher.Invoke(() =>
+        {
+            string tag = resp.Success ? "CONFIRMED BY PHONE" : "PHONE ERROR";
+            CommandDeliveryStatus.Text = tag;
+            AppendTranscript(deviceName.ToUpperInvariant(), $"[{tag}] {resp.Message}");
+            RemotePhoneResultText.Text = $"[{tag}] {resp.Message}";
+            _aiEngine.SpeakAsync(resp.Message);
+            RefreshHistory();
+        });
         _accessControl.OnLockdownTriggered += reason => Dispatcher.Invoke(() =>
         {
             ApplyLockdownUi();

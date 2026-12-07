@@ -173,13 +173,27 @@ public sealed class LocalAiEngine
                 false, text, lang);
         }
 
-        // 11.6. Play song / video on YouTube
+        // 11.6. Play song / video on YouTube (laptop or phone)
         if ((lower.StartsWith("play ") || lower.Contains("song") || lower.Contains("bajao")) && !lower.Contains("play music") && !lower.Contains("play_pause"))
         {
-            string query = Regex.Replace(text, @"(?i)(hey\s+)?jarvis|\bplay\b|on\s*youtube|youtube\s*(par|pe)?|bajao|song|gaana|gana|chalao", " ");
+            string query = Regex.Replace(text, @"(?i)(hey\s+)?jarvis|\bplay\b|on\s*youtube|youtube\s*(par|pe)?|bajao|song|gaana|gana|chalao|on\s*(my\s*)?phone|on\s*(my\s*)?laptop|phone\s*(par|pe)", " ");
             query = Regex.Replace(query, @"\s+", " ").Trim();
             if (!string.IsNullOrWhiteSpace(query))
-                return new RoutedIntent(TargetDevice.Windows, "youtube.play", new() { ["query"] = query }, PermissionCategory.CategoryB_DeviceOperations, false, text, lang);
+                return new RoutedIntent(mentionsPhone && !mentionsLaptop ? TargetDevice.Android : TargetDevice.Windows, "youtube.play", new() { ["query"] = query }, PermissionCategory.CategoryB_DeviceOperations, false, text, lang);
+        }
+
+        // 11.65. Phone Call / Answer / Decline / Message from Windows -> Phone
+        if (lower.Contains("answer call") || lower.Contains("answer this") || lower.Contains("call utha"))
+            return new RoutedIntent(TargetDevice.Android, "call.answer", new(), PermissionCategory.CategoryB_DeviceOperations, false, text, lang);
+        if (lower.Contains("decline call") || lower.Contains("reject call") || lower.Contains("cut call") || lower.Contains("call kaat"))
+            return new RoutedIntent(TargetDevice.Android, "call.decline", new(), PermissionCategory.CategoryB_DeviceOperations, false, text, lang);
+
+        var callMatch = Regex.Match(lower, @"(?:call|dial)\s+(.+)");
+        if (callMatch.Success && !lower.Contains("answer") && !lower.Contains("decline"))
+        {
+            string who = Regex.Replace(callMatch.Groups[1].Value, @"\b(on|my|phone|mobile|karo|krdo|kro|ko)\b", "").Trim();
+            if (!string.IsNullOrWhiteSpace(who))
+                return new RoutedIntent(TargetDevice.Android, "call.place", new() { ["target"] = who }, PermissionCategory.CategoryB_DeviceOperations, false, text, lang);
         }
 
         // 11.7. Route / Directions

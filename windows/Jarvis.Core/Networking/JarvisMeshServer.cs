@@ -51,6 +51,7 @@ public sealed class JarvisMeshServer : IDisposable
     public event Action<ConnectionState, string>? OnConnectionStateChanged;
     public event Action<DeviceLocationReport>? OnPeerLocationUpdated;
     public event Action<DeviceStatusSnapshot>? OnPeerStatusUpdated;
+    public event Action<string, CommandResponse>? OnPeerCommandResponse;
     public event Action<string>? OnServerLog;
 
     private sealed class FileTransferState
@@ -448,6 +449,15 @@ public sealed class JarvisMeshServer : IDisposable
                 responseType = "HeartbeatAck";
                 responseJson = JsonSerializer.Serialize(new { alive = true, timestampUtc = DateTimeOffset.UtcNow });
                 break;
+
+            case "CommandResponse":
+                var peerResp = JsonSerializer.Deserialize<CommandResponse>(plaintextJson);
+                if (peerResp is not null)
+                {
+                    _database.LogActivity(peer.DeviceName, "phone.response", PermissionCategory.CategoryB_DeviceOperations, peerResp.Success, peerResp.Message);
+                    OnPeerCommandResponse?.Invoke(peer.DeviceName, peerResp);
+                }
+                return null; // No echo reply needed for a CommandResponse
 
             case "FileChunk":
                 responseType = "FileChunkAck";
