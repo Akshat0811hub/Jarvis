@@ -109,7 +109,8 @@ public sealed class CryptoEngine
     {
         using var ecdsa = ECDsa.Create();
         ecdsa.ImportPkcs8PrivateKey(signingPrivatePkcs8, out _);
-        return ecdsa.SignData(data, HashAlgorithmName.SHA256);
+        // Use ASN.1 DER (RFC 3279) so signatures are 100% wire-compatible with Android JCA SHA256withECDSA
+        return ecdsa.SignData(data, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
     }
 
     public static bool VerifySignature(byte[] signingPublicSpki, byte[] data, byte[] signature)
@@ -118,7 +119,7 @@ public sealed class CryptoEngine
         {
             using var ecdsa = ECDsa.Create();
             ecdsa.ImportSubjectPublicKeyInfo(signingPublicSpki, out _);
-            return ecdsa.VerifyData(data, signature, HashAlgorithmName.SHA256);
+            return ecdsa.VerifyData(data, signature, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
         }
         catch
         {

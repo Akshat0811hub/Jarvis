@@ -293,15 +293,35 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (intent.Target == TargetDevice.Android && intent.Action == "location.get")
+        if (intent.Target == TargetDevice.Android)
         {
-            SwitchScreen("Location");
-            var phoneLoc = _meshServer.GetAllLatestPeerLocations().FirstOrDefault();
-            string msg = phoneLoc is not null
-                ? $"OnePlus 13 last known location ({phoneLoc.Status}): {phoneLoc.Latitude:F5}, {phoneLoc.Longitude:F5} (±{phoneLoc.AccuracyMeters}m) at {phoneLoc.TimestampUtc.ToLocalTime():g}"
-                : "OnePlus 13 is not currently reporting live location. Connect your phone via JARVIS Mesh.";
-            AppendTranscript("JARVIS", msg);
-            _aiEngine.SpeakAsync(msg);
+            var peer = _database.GetAllPairedDevices().FirstOrDefault(d => !d.IsRevoked && d.Platform == "Android");
+            if (peer is null)
+            {
+                AppendTranscript("JARVIS", "No paired OnePlus 13 found. Pair your phone in Device Pairing first.");
+                return;
+            }
+
+            bool sent = await _meshServer.SendCommandToPeerAsync(peer.DeviceId, new CommandRequest(Guid.NewGuid().ToString("N"), intent.Action, intent.Parameters));
+            if (intent.Action == "location.get")
+            {
+                SwitchScreen("Location");
+                var phoneLoc = _meshServer.GetAllLatestPeerLocations().FirstOrDefault();
+                string msg = sent
+                    ? "Requested live GPS refresh from OnePlus 13." + (phoneLoc is not null ? $" Last known: {phoneLoc.Latitude:F5}, {phoneLoc.Longitude:F5}" : "")
+                    : phoneLoc is not null
+                        ? $"OnePlus 13 offline. Last known location ({phoneLoc.Status}): {phoneLoc.Latitude:F5}, {phoneLoc.Longitude:F5}"
+                        : "OnePlus 13 is not currently connected to the live tunnel. Tap 'Connect / Reconnect' on your phone.";
+                AppendTranscript("JARVIS", msg);
+                _aiEngine.SpeakAsync(msg);
+                return;
+            }
+
+            string reply = sent
+                ? $"Sent encrypted command '{intent.Action}' to {peer.DeviceName}."
+                : $"{peer.DeviceName} is currently disconnected. Tap 'Connect / Reconnect' in JARVIS on your OnePlus 13.";
+            AppendTranscript("JARVIS", reply);
+            _aiEngine.SpeakAsync(reply);
             return;
         }
 

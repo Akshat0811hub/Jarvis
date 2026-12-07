@@ -153,14 +153,22 @@ public sealed class LocalAiEngine
                 false, text, lang);
         }
 
-        // 12. Open allowlisted apps
-        string[] appNames = ["chrome", "edge", "notepad", "calculator", "explorer", "vscode", "spotify", "settings"];
+        // 12. Open allowlisted apps (Windows + Android phone apps)
+        string[] appNames =
+        [
+            "chrome", "edge", "notepad", "calculator", "explorer", "vscode", "spotify", "settings",
+            "whatsapp", "youtube", "instagram", "maps", "gmail", "telegram", "camera", "messages"
+        ];
         foreach (string app in appNames)
         {
-            if (lower.Contains(app) && (lower.Contains("open") || lower.Contains("kholo") || lower.Contains("start") || lower.Contains("launch")))
+            if (lower.Contains(app) && (lower.Contains("open") || lower.Contains("kholo") || lower.Contains("start") || lower.Contains("launch") || lower.Contains("chala")))
             {
+                bool phoneOnlyApp = app is "whatsapp" or "instagram" or "telegram" or "messages" or "camera";
+                TargetDevice appTarget = (mentionsPhone || phoneOnlyApp) && !mentionsLaptop
+                    ? TargetDevice.Android
+                    : TargetDevice.Windows;
                 return new RoutedIntent(
-                    target == TargetDevice.Android ? TargetDevice.Android : TargetDevice.Windows,
+                    appTarget,
                     "app.open",
                     new() { ["app"] = app },
                     PermissionCategory.CategoryB_DeviceOperations,

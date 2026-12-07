@@ -1,6 +1,8 @@
 package com.jarvis.ecosystem
 
 import android.Manifest
+import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -9,7 +11,9 @@ import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import com.jarvis.ecosystem.location.PhoneLocationEngine
 import com.jarvis.ecosystem.network.JarvisMeshClient
 import com.jarvis.ecosystem.security.SecureVault
@@ -18,6 +22,7 @@ import com.jarvis.ecosystem.service.JarvisDeviceAdminReceiver
 import com.jarvis.ecosystem.service.PhoneRingController
 import com.jarvis.ecosystem.ui.JarvisApp
 import com.jarvis.ecosystem.ui.theme.JarvisTheme
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
@@ -55,6 +60,46 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             when (cmd.action) {
                 "device.ring" -> PhoneRingController.ringOnce(applicationContext)
                 "device.lock" -> JarvisDeviceAdminReceiver.lockPhoneIfAuthorized(applicationContext)
+                "location.get" -> lifecycleScope.launch {
+                    val loc = locationEngine.captureCurrentLocation()
+                    meshClient.pushLocationUpdate(loc)
+                }
+                "app.open" -> {
+                    val alias = cmd.parameters["app"]?.lowercase()?.trim() ?: ""
+                    val pkg = when (alias) {
+                        "whatsapp" -> "com.whatsapp"
+                        "youtube" -> "com.google.android.youtube"
+                        "instagram" -> "com.instagram.android"
+                        "chrome" -> "com.android.chrome"
+                        "maps" -> "com.google.android.apps.maps"
+                        "gmail" -> "com.google.android.gm"
+                        "telegram" -> "org.telegram.messenger"
+                        "spotify" -> "com.spotify.music"
+                        "settings" -> "com.android.settings"
+                        else -> null
+                    }
+                    if (pkg != null) {
+                        runOnUiThread {
+                            val launch = packageManager.getLaunchIntentForPackage(pkg)
+                            if (launch != null) {
+                                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                runCatching { startActivity(launch) }
+                            }
+                        }
+                    }
+                }
+                "notify.send" -> {
+                    val title = cmd.parameters["title"] ?: "J.A.R.V.I.S. Laptop"
+                    val msg = cmd.parameters["message"] ?: ""
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    val notif = NotificationCompat.Builder(this, JarvisConnectionService.CHANNEL_ID)
+                        .setContentTitle(title)
+                        .setContentText(msg)
+                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                        .setAutoCancel(true)
+                        .build()
+                    nm.notify((System.currentTimeMillis() % 10000).toInt(), notif)
+                }
             }
         }
 
