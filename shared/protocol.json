@@ -1,0 +1,104 @@
+{
+  "protocolName": "JARVIS-Mesh-Protocol",
+  "version": "1.0.0",
+  "cryptography": {
+    "identityAlgorithm": "Ed25519",
+    "keyAgreementAlgorithm": "X25519",
+    "kdf": "HKDF-SHA256",
+    "symmetricCipher": "AES-256-GCM",
+    "transportSecurity": "TLS-1.3-Over-Private-Mesh-Or-LAN",
+    "hashAlgorithm": "SHA-256",
+    "sessionTtlMinutes": 60,
+    "nonceBytes": 12,
+    "pairingCodeLength": 6,
+    "pairingCodeTtlSeconds": 180
+  },
+  "connectionStates": [
+    "ConnectedLocally",
+    "ConnectedRemotely",
+    "Connecting",
+    "Reconnecting",
+    "Offline",
+    "DeviceUnavailable",
+    "AuthRequired",
+    "AccessDenied"
+  ],
+  "permissionCategories": {
+    "A": {
+      "name": "Basic",
+      "requiresConfirmation": false,
+      "description": "Wake word, voice responses, AI conversation, battery info, basic device status"
+    },
+    "B": {
+      "name": "DeviceOperations",
+      "requiresConfirmation": false,
+      "description": "Open/close/switch allowlisted apps, lock device, media/volume, notifications, browser"
+    },
+    "C": {
+      "name": "PersonalInformation",
+      "requiresConfirmation": false,
+      "requiresExplicitGrant": true,
+      "description": "Documents in allowlist, location sharing, photos, notification summaries, screenshots"
+    },
+    "D": {
+      "name": "SensitiveActions",
+      "requiresConfirmation": true,
+      "description": "Restart, shutdown, log out, file deletion, remote access changes, lost device lockdown"
+    }
+  },
+  "commands": [
+    { "id": "system.status", "target": "both", "category": "A", "description": "Read CPU, RAM, battery, network, uptime, and OS status" },
+    { "id": "system.battery", "target": "both", "category": "A", "description": "Read battery percentage, charging state, and health" },
+    { "id": "system.storage", "target": "windows", "category": "A", "description": "Read disk drive capacities and free space" },
+    { "id": "system.network", "target": "both", "category": "A", "description": "Read active network interfaces, Wi-Fi/cellular/VPN status" },
+    { "id": "system.hardware", "target": "windows", "category": "A", "description": "Read detected CPU, RAM, GPU, OS, and AI model tier" },
+    { "id": "app.open", "target": "both", "category": "B", "description": "Open an allowlisted application by canonical alias" },
+    { "id": "app.close", "target": "windows", "category": "B", "description": "Close an allowlisted running application gracefully" },
+    { "id": "app.switch", "target": "windows", "category": "B", "description": "Bring an allowlisted running application to foreground" },
+    { "id": "device.lock", "target": "both", "category": "B", "description": "Lock Windows workstation or Android screen via Device Admin" },
+    { "id": "device.ring", "target": "both", "category": "B", "description": "Play an authorized Find My Device alert tone" },
+    { "id": "media.control", "target": "windows", "category": "B", "description": "Play/pause, next, previous, stop media playback" },
+    { "id": "media.volume", "target": "windows", "category": "B", "description": "Get, set, mute, or adjust system volume" },
+    { "id": "browser.open_url", "target": "windows", "category": "B", "description": "Open a validated https:// URL in the default browser" },
+    { "id": "browser.search", "target": "windows", "category": "B", "description": "Open a web search query in the default browser" },
+    { "id": "notify.send", "target": "android", "category": "B", "description": "Send an authorized notification to the paired phone" },
+    { "id": "notify.summaries", "target": "android", "category": "C", "description": "Retrieve permitted notification summaries from the phone" },
+    { "id": "location.get", "target": "both", "category": "C", "description": "Request current or last-known device location with honest status" },
+    { "id": "location.history", "target": "both", "category": "C", "description": "Retrieve encrypted location history within retention policy" },
+    { "id": "files.list", "target": "windows", "category": "C", "description": "List files inside explicitly allowlisted directories" },
+    { "id": "files.search", "target": "windows", "category": "C", "description": "Search files inside explicitly allowlisted directories" },
+    { "id": "files.read", "target": "windows", "category": "C", "description": "Read text/document content inside allowlisted directories" },
+    { "id": "files.summarize", "target": "windows", "category": "C", "description": "Summarize an allowlisted document locally using Ollama" },
+    { "id": "files.create_note", "target": "windows", "category": "C", "description": "Create a note or document inside the approved JARVIS Notes folder" },
+    { "id": "files.open", "target": "windows", "category": "C", "description": "Open an allowlisted file or folder in its default viewer" },
+    { "id": "screen.capture", "target": "windows", "category": "C", "requiresExplicitGrant": true, "description": "Capture a screenshot with explicit user permission" },
+    { "id": "ai.chat", "target": "windows", "category": "A", "description": "Process a natural-language prompt via local-first Ollama AI" },
+    { "id": "workflow.execute", "target": "both", "category": "B", "description": "Execute a named user-approved multi-step automation workflow" },
+    { "id": "power.logout", "target": "windows", "category": "D", "requiresConfirmation": true, "description": "Log out Windows user session (requires explicit confirmation)" },
+    { "id": "power.restart", "target": "windows", "category": "D", "requiresConfirmation": true, "description": "Restart Windows laptop (requires explicit confirmation)" },
+    { "id": "power.shutdown", "target": "windows", "category": "D", "requiresConfirmation": true, "description": "Shut down Windows laptop (requires explicit confirmation)" },
+    { "id": "security.lockdown", "target": "both", "category": "D", "requiresConfirmation": false, "description": "Emergency lockdown: stop automations, revoke active sessions, pause remote control" },
+    { "id": "security.revoke_device", "target": "both", "category": "D", "requiresConfirmation": true, "description": "Revoke a paired device cryptographic identity" }
+  ],
+  "locationStatuses": [
+    "Available",
+    "Approximate",
+    "PermissionDenied",
+    "Unavailable",
+    "Paused",
+    "OfflineCached"
+  ],
+  "envelopeSchema": {
+    "version": "1.0.0",
+    "messageId": "uuid-v4",
+    "timestampUtc": "iso-8601",
+    "senderDeviceId": "string",
+    "targetDeviceId": "string",
+    "sessionId": "string",
+    "messageType": "CommandRequest|CommandResponse|Heartbeat|LocationUpdate|FileChunk|PairingChallenge|LockdownNotice",
+    "nonceBase64": "12-byte-random-base64",
+    "ciphertextBase64": "aes-256-gcm-ciphertext-base64",
+    "tagBase64": "16-byte-gcm-tag-base64",
+    "signatureBase64": "ed25519-signature-over-canonical-header-and-ciphertext"
+  }
+}

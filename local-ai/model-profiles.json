@@ -1,0 +1,53 @@
+{
+  "schemaVersion": "1.0.0",
+  "policy": "local-first",
+  "cloudFallbackRequiresExplicitConsent": true,
+  "tiers": [
+    {
+      "id": "tier-1-lightweight",
+      "label": "Lightweight CPU (<= 8 GB RAM)",
+      "minRamGb": 4,
+      "maxRamGb": 10,
+      "requiresDedicatedGpu": false,
+      "recommendedLlm": "llama3.2:1b",
+      "alternativeLlms": ["qwen2.5:1.5b", "gemma2:2b"],
+      "recommendedStt": "vosk-small-en-in / whisper-tiny",
+      "recommendedTts": "windows-sapi-local / piper-low"
+    },
+    {
+      "id": "tier-2-balanced",
+      "label": "Balanced CPU / Integrated GPU (12–16 GB RAM)",
+      "minRamGb": 10,
+      "maxRamGb": 20,
+      "requiresDedicatedGpu": false,
+      "recommendedLlm": "llama3.2:3b",
+      "alternativeLlms": ["qwen2.5:7b-instruct-q4_K_M", "phi3.5:3.8b"],
+      "recommendedStt": "whisper-base / vosk-small-hi-en",
+      "recommendedTts": "windows-sapi-local / piper-medium"
+    },
+    {
+      "id": "tier-3-performance",
+      "label": "High Memory or Dedicated 6–8 GB VRAM (24–32 GB RAM)",
+      "minRamGb": 20,
+      "maxRamGb": 48,
+      "requiresDedicatedGpu": false,
+      "minVramGb": 6,
+      "recommendedLlm": "qwen2.5:7b-instruct",
+      "alternativeLlms": ["llama3.1:8b", "mistral:7b"],
+      "recommendedStt": "whisper-small",
+      "recommendedTts": "piper-high"
+    },
+    {
+      "id": "tier-4-workstation",
+      "label": "Workstation GPU (>= 12 GB VRAM & >= 32 GB RAM)",
+      "minRamGb": 32,
+      "maxRamGb": 512,
+      "requiresDedicatedGpu": true,
+      "minVramGb": 12,
+      "recommendedLlm": "qwen2.5:14b-instruct",
+      "alternativeLlms": ["llama3.1:8b", "deepseek-r1:14b"],
+      "recommendedStt": "whisper-medium",
+      "recommendedTts": "piper-high"
+    }
+  ]
+}

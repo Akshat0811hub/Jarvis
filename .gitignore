@@ -1,0 +1,71 @@
+# ==============================================================================
+# Project J.A.R.V.I.S. - Strict Privacy & Security .gitignore
+# NEVER commit secrets, private keys, pairing tokens, location history, or audio
+# ==============================================================================
+
+# Secrets, Credentials & Private Keys
+*.env
+.env.*
+*.key
+*.pem
+*.pfx
+*.p12
+*.jks
+*.keystore
+*secret*
+*credentials*
+*pairing-token*
+!security/*
+!shared/*
+!documentation/*
+!tests/*
+!*Test*
+
+# Personal Data, Local Databases, Location History & Voice Recordings
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+location_history/
+voice_recordings/
+*.wav
+*.mp3
+*.m4a
+*.pcm
+user_data/
+
+# Windows / .NET Build Artifacts
+windows/**/bin/
+windows/**/obj/
+windows/.vs/
+*.user
+*.suo
+*.cache
+dist/
+releases/
+
+# Android / Gradle Build Artifacts
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+*.hprof
+captures/
+.cxx/
+
+# Local AI / Python
+local-ai/__pycache__/
+local-ai/.venv/
+local-ai/models/
+*.gguf
+*.onnx
+*.bin
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log

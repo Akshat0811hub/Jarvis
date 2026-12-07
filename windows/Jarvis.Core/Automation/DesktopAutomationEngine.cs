@@ -1,0 +1,542 @@
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using Jarvis.Core.Models;
+using Jarvis.Core.Security;
+using Jarvis.Core.Storage;
+using Jarvis.Core.SystemIntel;
+
+namespace Jarvis.Core.Automation;
+
+/// <summary>
+/// Typed, permission-controlled Windows desktop automation engine.
+/// Enforces strict application & folder allowlists. Zero arbitrary shell execution.
+/// </summary>
+public sealed class DesktopAutomationEngine
+{
+    private readonly AccessControlEngine _accessControl;
+    private readonly JarvisDatabase _database;
+    private readonly HardwareDetector _hardwareDetector;
+
+    private readonly Dictionary<string, string> _allowedFolders;
+
+    private static readonly Dictionary<string, (string ProcessName, string LaunchTarget)> AllowedApps =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["chrome"] = ("chrome", "chrome.exe"),
+            ["edge"] = ("msedge", "msedge.exe"),
+            ["notepad"] = ("notepad", "notepad.exe"),
+            ["calculator"] = ("CalculatorApp", "calc.exe"),
+            ["explorer"] = ("explorer", "explorer.exe"),
+            ["vscode"] = ("Code", "code"),
+            ["spotify"] = ("Spotify", "spotify:"),
+            ["settings"] = ("SystemSettings", "ms-settings:"),
+            ["taskmanager"] = ("Taskmgr", "taskmgr.exe")
+        };
+
+    [DllImport("user32.dll")]
+    private static extern bool LockWorkStation();
+
+    [DllImport("user32.dll")]
+    private static extern bool ExitWindowsEx(uint uFlags, uint dwReason);
+
+    [DllImport("user32.dll")]
+    private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
+    [DllImport("user32.dll")]
+    private static extern bool MessageBeep(uint uType);
+
+    private const byte VK_VOLUME_MUTE = 0xAD;
+    private const byte VK_VOLUME_DOWN = 0xAE;
+    private const byte VK_VOLUME_UP = 0xAF;
+    private const byte VK_MEDIA_NEXT_TRACK = 0xB0;
+    private const byte VK_MEDIA_PREV_TRACK = 0xB1;
+    private const byte VK_MEDIA_STOP = 0xB2;
+    private const byte VK_MEDIA_PLAY_PAUSE = 0xB3;
+    private const uint KEYEVENTF_KEYUP = 0x0002;
+
+    public DesktopAutomationEngine(
+        AccessControlEngine accessControl,
+        JarvisDatabase database,
+        HardwareDetector hardwareDetector)
+    {
+        _accessControl = accessControl;
+        _database = database;
+        _hardwareDetector = hardwareDetector;
+
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string jarvisNotes = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "JARVIS_Notes");
+        Directory.CreateDirectory(jarvisNotes);
+
+        _allowedFolders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["documents"] = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            ["downloads"] = Path.Combine(userProfile, "Downloads"),
+            ["desktop"] = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+            ["pictures"] = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
+            ["notes"] = jarvisNotes
+        };
+    }
+
+    public IReadOnlyDictionary<string, string> AllowedFolders => _allowedFolders;
+    public IReadOnlyCollection<string> AllowedAppAliases => AllowedApps.Keys;
+
+    /// <summary>
+    /// Validates and resolves a path strictly inside an allowlisted directory.
+    /// Prevents path traversal (e.g., ..\..\Windows\System32).
+    /// </summary>
+    public string ResolveSafePath(string folderAlias, string? relativeSubPath = null)
+    {
+        if (!_allowedFolders.TryGetValue(folderAlias, out string? root))
+            throw new UnauthorizedAccessException($"Folder alias '{folderAlias}' is not in the JARVIS allowlist.");
+
+        string fullRoot = Path.GetFullPath(root);
+        if (string.IsNullOrWhiteSpace(relativeSubPath))
+            return fullRoot;
+
+        string candidate = Path.GetFullPath(Path.Combine(fullRoot, relativeSubPath));
+        string rootWithSep = fullRoot.EndsWith(Path.DirectorySeparatorChar)
+            ? fullRoot
+            : fullRoot + Path.DirectorySeparatorChar;
+
+        if (!candidate.Equals(fullRoot, StringComparison.OrdinalIgnoreCase)
+            && !candidate.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new UnauthorizedAccessException("Path traversal attempt blocked by JARVIS Security Engine.");
+        }
+
+        return candidate;
+    }
+
+    public async Task<CommandResponse> ExecuteAsync(
+        CommandRequest request,
+        string sourceDevice,
+        bool isRemoteRequest,
+        Func<string, Task<string>>? localSummarizer = null)
+    {
+        var (allowed, requiresConfirmation, confirmToken, reason) =
+            _accessControl.AuthorizeCommand(request, isRemoteRequest);
+
+        PermissionCategory category = _accessControl.IsKnownCommand(request.Action)
+            ? _accessControl.GetCategory(request.Action)
+            : PermissionCategory.CategoryD_SensitiveActions;
+
+        if (!allowed)
+        {
+            _database.LogActivity(sourceDevice, request.Action, category, false, reason);
+            return new CommandResponse(
+                CommandId: request.CommandId,
+                Success: false,
+                Message: reason,
+                RequiresConfirmation: requiresConfirmation,
+                ConfirmationToken: confirmToken,
+                Category: category
+            );
+        }
+
+        try
+        {
+            CommandResponse response = request.Action.ToLowerInvariant() switch
+            {
+                "system.status" => HandleSystemStatus(request),
+                "system.battery" => HandleBattery(request),
+                "system.storage" => HandleStorage(request),
+                "system.network" => HandleNetwork(request),
+                "system.hardware" => HandleHardware(request),
+                "app.open" => HandleAppOpen(request),
+                "app.close" => HandleAppClose(request),
+                "app.switch" => HandleAppSwitch(request),
+                "device.lock" => HandleLockWindows(request),
+                "device.ring" => HandleRingLaptop(request),
+                "media.control" => HandleMediaControl(request),
+                "media.volume" => HandleVolumeControl(request),
+                "browser.open_url" => HandleOpenUrl(request),
+                "browser.search" => HandleWebSearch(request),
+                "files.list" => HandleListFiles(request),
+                "files.search" => HandleSearchFiles(request),
+                "files.read" => HandleReadFile(request),
+                "files.summarize" => await HandleSummarizeFileAsync(request, localSummarizer),
+                "files.create_note" => HandleCreateNote(request),
+                "files.open" => HandleOpenFile(request),
+                "screen.capture" => HandleScreenshot(request),
+                "power.logout" => HandlePowerAction(request, "logout"),
+                "power.restart" => HandlePowerAction(request, "restart"),
+                "power.shutdown" => HandlePowerAction(request, "shutdown"),
+                "security.lockdown" => HandleLockdown(request, sourceDevice),
+                _ => new CommandResponse(request.CommandId, false, $"Unsupported action '{request.Action}'.", Category: category)
+            };
+
+            _database.LogActivity(sourceDevice, request.Action, category, response.Success, response.Message);
+            return response with { Category = category };
+        }
+        catch (UnauthorizedAccessException uex)
+        {
+            _database.LogActivity(sourceDevice, request.Action, category, false, uex.Message);
+            return new CommandResponse(request.CommandId, false, uex.Message, Category: category);
+        }
+        catch (Exception ex)
+        {
+            _database.LogActivity(sourceDevice, request.Action, category, false, $"Error: {ex.Message}");
+            return new CommandResponse(request.CommandId, false, $"Action failed: {ex.Message}", Category: category);
+        }
+    }
+
+    private CommandResponse HandleSystemStatus(CommandRequest req)
+    {
+        var hw = _hardwareDetector.Detect();
+        var (hasBat, pct, charging) = HardwareDetector.GetBatteryStatus();
+        var payload = new
+        {
+            MachineName = Environment.MachineName,
+            Os = hw.OsCaption,
+            BatteryPercent = pct,
+            IsCharging = charging,
+            TotalRamGb = hw.TotalRamGb,
+            DiskFreeGb = hw.SystemDriveFreeGb,
+            LanIp = hw.LanIpAddress,
+            VpnIp = hw.VpnIpAddress,
+            VpnProvider = hw.VpnProvider,
+            UptimeMinutes = Math.Round(Environment.TickCount64 / 60000.0, 1)
+        };
+        string batText = hasBat && pct.HasValue ? $"Battery {pct}% ({(charging == true ? "Charging" : "On Battery")})" : "Desktop/AC Power";
+        return new CommandResponse(
+            req.CommandId,
+            true,
+            $"{Environment.MachineName} is online. {batText}, {hw.SystemDriveFreeGb} GB free disk.",
+            JsonSerializer.Serialize(payload));
+    }
+
+    private CommandResponse HandleBattery(CommandRequest req)
+    {
+        var (hasBat, pct, charging) = HardwareDetector.GetBatteryStatus();
+        if (!hasBat || !pct.HasValue)
+            return new CommandResponse(req.CommandId, true, "This Windows device is running on AC power (no battery detected).");
+
+        string state = charging == true ? "charging" : "discharging";
+        return new CommandResponse(
+            req.CommandId,
+            true,
+            $"Laptop battery is at {pct}% ({state}).",
+            JsonSerializer.Serialize(new { BatteryPercent = pct, IsCharging = charging }));
+    }
+
+    private CommandResponse HandleStorage(CommandRequest req)
+    {
+        var drives = DriveInfo.GetDrives()
+            .Where(d => d.IsReady)
+            .Select(d => new
+            {
+                d.Name,
+                FreeGb = Math.Round(d.AvailableFreeSpace / (1024.0 * 1024.0 * 1024.0), 2),
+                TotalGb = Math.Round(d.TotalSize / (1024.0 * 1024.0 * 1024.0), 2)
+            }).ToList();
+
+        string summary = string.Join(", ", drives.Select(d => $"{d.Name} {d.FreeGb}/{d.TotalGb} GB free"));
+        return new CommandResponse(req.CommandId, true, $"Storage: {summary}", JsonSerializer.Serialize(drives));
+    }
+
+    private CommandResponse HandleNetwork(CommandRequest req)
+    {
+        var (lan, vpn, vpnProvider) = HardwareDetector.DetectNetworkEndpoints();
+        string msg = $"LAN: {lan ?? "Disconnected"} | Private VPN: {(vpn is not null ? $"{vpn} ({vpnProvider})" : "Not connected")}";
+        return new CommandResponse(req.CommandId, true, msg, JsonSerializer.Serialize(new { lan, vpn, vpnProvider }));
+    }
+
+    private CommandResponse HandleHardware(CommandRequest req)
+    {
+        var hw = _hardwareDetector.Detect();
+        return new CommandResponse(
+            req.CommandId,
+            true,
+            $"{hw.ProcessorName}, {hw.TotalRamGb} GB RAM, {hw.GpuName}. Recommended Local AI: {hw.RecommendedOllamaModel}.",
+            JsonSerializer.Serialize(hw));
+    }
+
+    private CommandResponse HandleAppOpen(CommandRequest req)
+    {
+        string app = req.Parameters.GetValueOrDefault("app", "").Trim().ToLowerInvariant();
+        if (!AllowedApps.TryGetValue(app, out var target))
+            return new CommandResponse(req.CommandId, false, $"Application '{app}' is not in the JARVIS allowlist. Allowed: {string.Join(", ", AllowedApps.Keys)}.");
+
+        Process.Start(new ProcessStartInfo { FileName = target.LaunchTarget, UseShellExecute = true });
+        return new CommandResponse(req.CommandId, true, $"Opened {app} on Windows.");
+    }
+
+    private CommandResponse HandleAppClose(CommandRequest req)
+    {
+        string app = req.Parameters.GetValueOrDefault("app", "").Trim().ToLowerInvariant();
+        if (!AllowedApps.TryGetValue(app, out var target))
+            return new CommandResponse(req.CommandId, false, $"Application '{app}' is not in the JARVIS allowlist.");
+
+        var procs = Process.GetProcessesByName(target.ProcessName);
+        if (procs.Length == 0)
+            return new CommandResponse(req.CommandId, true, $"{app} is not currently running.");
+
+        foreach (var p in procs)
+        {
+            if (!p.CloseMainWindow())
+            {
+                // Do not force-kill Explorer
+                if (!target.ProcessName.Equals("explorer", StringComparison.OrdinalIgnoreCase))
+                    p.Kill();
+            }
+        }
+        return new CommandResponse(req.CommandId, true, $"Closed {app} ({procs.Length} process(es)).");
+    }
+
+    private CommandResponse HandleAppSwitch(CommandRequest req)
+    {
+        string app = req.Parameters.GetValueOrDefault("app", "").Trim().ToLowerInvariant();
+        if (!AllowedApps.TryGetValue(app, out var target))
+            return new CommandResponse(req.CommandId, false, $"Application '{app}' is not in the JARVIS allowlist.");
+
+        var proc = Process.GetProcessesByName(target.ProcessName).FirstOrDefault(p => p.MainWindowHandle != IntPtr.Zero);
+        if (proc is null)
+            return new CommandResponse(req.CommandId, false, $"{app} has no active window to focus.");
+
+        ShowWindow(proc.MainWindowHandle, 9); // SW_RESTORE
+        SetForegroundWindow(proc.MainWindowHandle);
+        return new CommandResponse(req.CommandId, true, $"Switched focus to {app}.");
+    }
+
+    private CommandResponse HandleLockWindows(CommandRequest req)
+    {
+        LockWorkStation();
+        return new CommandResponse(req.CommandId, true, "Windows workstation locked.");
+    }
+
+    private CommandResponse HandleRingLaptop(CommandRequest req)
+    {
+        Task.Run(() =>
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                MessageBeep(0x00000030); // MB_ICONEXCLAMATION
+                Console.Beep(1200, 300);
+                Thread.Sleep(250);
+            }
+        });
+        return new CommandResponse(req.CommandId, true, "Authorized Find My Laptop alert tone played.");
+    }
+
+    private CommandResponse HandleMediaControl(CommandRequest req)
+    {
+        string op = req.Parameters.GetValueOrDefault("operation", "play_pause").ToLowerInvariant();
+        byte vk = op switch
+        {
+            "play" or "pause" or "play_pause" => VK_MEDIA_PLAY_PAUSE,
+            "next" => VK_MEDIA_NEXT_TRACK,
+            "previous" or "prev" => VK_MEDIA_PREV_TRACK,
+            "stop" => VK_MEDIA_STOP,
+            _ => (byte)0
+        };
+        if (vk == 0) return new CommandResponse(req.CommandId, false, $"Unknown media operation '{op}'.");
+        SendVirtualKey(vk);
+        return new CommandResponse(req.CommandId, true, $"Media command '{op}' sent.");
+    }
+
+    private CommandResponse HandleVolumeControl(CommandRequest req)
+    {
+        string op = req.Parameters.GetValueOrDefault("operation", "up").ToLowerInvariant();
+        int steps = int.TryParse(req.Parameters.GetValueOrDefault("steps", "3"), out int s) ? Math.Clamp(s, 1, 20) : 3;
+
+        if (op == "mute")
+        {
+            SendVirtualKey(VK_VOLUME_MUTE);
+            return new CommandResponse(req.CommandId, true, "Toggled system mute.");
+        }
+
+        byte vk = op == "down" ? VK_VOLUME_DOWN : VK_VOLUME_UP;
+        for (int i = 0; i < steps; i++) SendVirtualKey(vk);
+        return new CommandResponse(req.CommandId, true, $"Adjusted volume {op} ({steps} steps).");
+    }
+
+    private CommandResponse HandleOpenUrl(CommandRequest req)
+    {
+        string url = req.Parameters.GetValueOrDefault("url", "").Trim();
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+            return new CommandResponse(req.CommandId, false, "Only valid http:// or https:// URLs are permitted.");
+
+        Process.Start(new ProcessStartInfo { FileName = uri.ToString(), UseShellExecute = true });
+        return new CommandResponse(req.CommandId, true, $"Opened {uri.Host} in browser.");
+    }
+
+    private CommandResponse HandleWebSearch(CommandRequest req)
+    {
+        string query = req.Parameters.GetValueOrDefault("query", "").Trim();
+        if (string.IsNullOrWhiteSpace(query))
+            return new CommandResponse(req.CommandId, false, "Search query cannot be empty.");
+
+        string url = $"https://duckduckgo.com/?q={Uri.EscapeDataString(query)}";
+        Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+        return new CommandResponse(req.CommandId, true, $"Searching the web for '{query}'.");
+    }
+
+    private CommandResponse HandleListFiles(CommandRequest req)
+    {
+        string folder = req.Parameters.GetValueOrDefault("folder", "downloads");
+        string path = ResolveSafePath(folder);
+        var files = Directory.EnumerateFiles(path)
+            .Select(f => new FileInfo(f))
+            .OrderByDescending(f => f.LastWriteTimeUtc)
+            .Take(30)
+            .Select(f => new { f.Name, f.Length, LastWriteUtc = f.LastWriteTimeUtc })
+            .ToList();
+
+        return new CommandResponse(req.CommandId, true, $"Found {files.Count} recent files in {folder}.", JsonSerializer.Serialize(files));
+    }
+
+    private CommandResponse HandleSearchFiles(CommandRequest req)
+    {
+        string folder = req.Parameters.GetValueOrDefault("folder", "downloads");
+        string pattern = req.Parameters.GetValueOrDefault("pattern", "*");
+        string path = ResolveSafePath(folder);
+
+        var matches = Directory.EnumerateFiles(path, pattern, SearchOption.TopDirectoryOnly)
+            .Select(f => new FileInfo(f))
+            .OrderByDescending(f => f.LastWriteTimeUtc)
+            .Take(20)
+            .Select(f => new { f.Name, f.Length, LastWriteUtc = f.LastWriteTimeUtc })
+            .ToList();
+
+        return new CommandResponse(req.CommandId, true, $"Found {matches.Count} matching files in {folder}.", JsonSerializer.Serialize(matches));
+    }
+
+    private CommandResponse HandleReadFile(CommandRequest req)
+    {
+        string folder = req.Parameters.GetValueOrDefault("folder", "documents");
+        string fileName = req.Parameters.GetValueOrDefault("file", "");
+        string safePath = ResolveSafePath(folder, fileName);
+        if (!File.Exists(safePath))
+            return new CommandResponse(req.CommandId, false, $"File '{fileName}' not found in {folder}.");
+
+        var fi = new FileInfo(safePath);
+        if (fi.Length > 512 * 1024)
+            return new CommandResponse(req.CommandId, false, "File exceeds 512 KB inline read limit. Use secure file transfer instead.");
+
+        string text = File.ReadAllText(safePath);
+        return new CommandResponse(req.CommandId, true, $"Read {fileName} ({text.Length} chars).", JsonSerializer.Serialize(new { fileName, content = text }));
+    }
+
+    private async Task<CommandResponse> HandleSummarizeFileAsync(CommandRequest req, Func<string, Task<string>>? summarizer)
+    {
+        var readRes = HandleReadFile(req);
+        if (!readRes.Success || readRes.DataJson is null) return readRes;
+
+        using var doc = JsonDocument.Parse(readRes.DataJson);
+        string content = doc.RootElement.GetProperty("content").GetString() ?? "";
+        if (summarizer is not null)
+        {
+            string summary = await summarizer(content);
+            return new CommandResponse(req.CommandId, true, summary);
+        }
+
+        string fallback = content.Length <= 400 ? content : content[..400] + "...";
+        return new CommandResponse(req.CommandId, true, $"Local excerpt: {fallback}");
+    }
+
+    private CommandResponse HandleCreateNote(CommandRequest req)
+    {
+        string title = req.Parameters.GetValueOrDefault("title", $"Jarvis_Note_{DateTime.Now:yyyyMMdd_HHmmss}");
+        string content = req.Parameters.GetValueOrDefault("content", "");
+        string safeName = string.Concat(title.Where(c => char.IsLetterOrDigit(c) || c == '_' || c == '-' || c == ' ')).Trim();
+        if (string.IsNullOrWhiteSpace(safeName)) safeName = $"Note_{DateTime.Now:yyyyMMdd_HHmmss}";
+        if (!safeName.EndsWith(".md", StringComparison.OrdinalIgnoreCase) && !safeName.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
+            safeName += ".md";
+
+        string safePath = ResolveSafePath("notes", safeName);
+        File.WriteAllText(safePath, $"# {title}\n\nCreated by JARVIS on {DateTime.Now:f}\n\n{content}\n");
+        return new CommandResponse(req.CommandId, true, $"Created note '{safeName}' in JARVIS_Notes.", JsonSerializer.Serialize(new { path = safePath }));
+    }
+
+    private CommandResponse HandleOpenFile(CommandRequest req)
+    {
+        string folder = req.Parameters.GetValueOrDefault("folder", "downloads");
+        string file = req.Parameters.GetValueOrDefault("file", "");
+
+        if (file.Equals("latest_pdf", StringComparison.OrdinalIgnoreCase))
+        {
+            string dir = ResolveSafePath(folder);
+            var latest = Directory.EnumerateFiles(dir, "*.pdf")
+                .Select(f => new FileInfo(f))
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .FirstOrDefault();
+            if (latest is null)
+                return new CommandResponse(req.CommandId, false, $"No PDF files found in {folder}.");
+            Process.Start(new ProcessStartInfo { FileName = latest.FullName, UseShellExecute = true });
+            return new CommandResponse(req.CommandId, true, $"Opened latest PDF '{latest.Name}' from {folder}.");
+        }
+
+        string safePath = ResolveSafePath(folder, file);
+        if (!File.Exists(safePath) && !Directory.Exists(safePath))
+            return new CommandResponse(req.CommandId, false, $"Target '{file}' not found in {folder}.");
+
+        Process.Start(new ProcessStartInfo { FileName = safePath, UseShellExecute = true });
+        return new CommandResponse(req.CommandId, true, $"Opened '{(string.IsNullOrEmpty(file) ? folder : file)}'.");
+    }
+
+    private CommandResponse HandleScreenshot(CommandRequest req)
+    {
+        int left = GetSystemMetrics(76);   // SM_XVIRTUALSCREEN
+        int top = GetSystemMetrics(77);    // SM_YVIRTUALSCREEN
+        int width = GetSystemMetrics(78);  // SM_CXVIRTUALSCREEN
+        int height = GetSystemMetrics(79); // SM_CYVIRTUALSCREEN
+        if (width <= 0) width = 1920;
+        if (height <= 0) height = 1080;
+
+        using var bmp = new Bitmap(width, height);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.CopyFromScreen(left, top, 0, 0, new Size(width, height));
+        }
+
+        using var ms = new MemoryStream();
+        bmp.Save(ms, ImageFormat.Png);
+        string b64 = Convert.ToBase64String(ms.ToArray());
+        return new CommandResponse(req.CommandId, true, $"Captured authorized screenshot ({width}x{height}).", JsonSerializer.Serialize(new { width, height, pngBase64 = b64 }));
+    }
+
+    private CommandResponse HandlePowerAction(CommandRequest req, string powerOp)
+    {
+        switch (powerOp)
+        {
+            case "logout":
+                ExitWindowsEx(0, 0);
+                return new CommandResponse(req.CommandId, true, "Windows log out initiated.");
+            case "restart":
+                Process.Start(new ProcessStartInfo("shutdown.exe", "/r /t 5 /c \"JARVIS confirmed restart\"") { CreateNoWindow = true, UseShellExecute = false });
+                return new CommandResponse(req.CommandId, true, "Windows restart scheduled in 5 seconds.");
+            case "shutdown":
+                Process.Start(new ProcessStartInfo("shutdown.exe", "/s /t 5 /c \"JARVIS confirmed shutdown\"") { CreateNoWindow = true, UseShellExecute = false });
+                return new CommandResponse(req.CommandId, true, "Windows shutdown scheduled in 5 seconds.");
+            default:
+                return new CommandResponse(req.CommandId, false, "Unknown power action.");
+        }
+    }
+
+    private CommandResponse HandleLockdown(CommandRequest req, string sourceDevice)
+    {
+        _accessControl.TriggerEmergencyLockdown($"Emergency lockdown triggered by {sourceDevice}");
+        return new CommandResponse(
+            req.CommandId,
+            true,
+            "LOCKDOWN ACTIVE: All remote sessions revoked, remote commands paused, local functionality preserved. Owner authentication required to restore.");
+    }
+
+    private static void SendVirtualKey(byte vk)
+    {
+        keybd_event(vk, 0, 0, UIntPtr.Zero);
+        keybd_event(vk, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+    }
+}
