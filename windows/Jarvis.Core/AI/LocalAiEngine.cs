@@ -147,6 +147,63 @@ public sealed class LocalAiEngine
                 false, text, lang);
         }
 
+        // 10.5. Delete allowlisted file or folder (Category D - ALWAYS requires explicit confirmation)
+        if ((lower.Contains("delete") || lower.Contains("hata do") || lower.Contains("remove")) &&
+            (lower.Contains("file") || lower.Contains("folder") || lower.Contains("document") || lower.Contains("pdf") || lower.Contains("note") || mentionsLaptop))
+        {
+            string targetName = Regex.Replace(
+                text,
+                @"(?i)(hey\s+)?jarvis|\b(delete|remove|hata\s*do|hatao|kar\s*do|kr\s*do|karo|kro|krde|karde|file|folder|laptop|computer|pc|windows|se|me|mein|m|par|pe|mere|mera|ye|ko|from|my|the|on)\b",
+                " ");
+            targetName = Regex.Replace(targetName, @"\s+", " ").Trim(',', '.', ':');
+            if (!string.IsNullOrWhiteSpace(targetName))
+            {
+                return new RoutedIntent(
+                    TargetDevice.Windows,
+                    "files.delete",
+                    new() { ["folder"] = "all", ["file"] = targetName },
+                    PermissionCategory.CategoryD_SensitiveActions,
+                    false, text, lang);
+            }
+        }
+
+        // 10.6. Find / Search folder or file across allowlisted directories
+        if ((lower.Contains("dhundh") || lower.Contains("dhund") || lower.Contains("find ") || lower.Contains("search ")) &&
+            (lower.Contains("folder") || lower.Contains("file") || lower.Contains("pdf") || lower.Contains("document") || lower.Contains("documents") || lower.Contains("downloads") || lower.Contains("desktop")))
+        {
+            string q = Regex.Replace(
+                text,
+                @"(?i)(hey\s+)?jarvis|\b(dhundh|dhund|find|search|kar\s*do|kr\s*do|kar\s*ke|krke|karo|kro|do|de|folder|file|laptop|computer|pc|windows|phone|mobile|se|me|mein|m|par|pe|mere|mera|ye|ko|in|from|my|the|on)\b",
+                " ");
+            q = Regex.Replace(q, @"\s+", " ").Trim(',', '.', ':');
+            return new RoutedIntent(
+                TargetDevice.Windows,
+                "files.search",
+                new() { ["folder"] = "all", ["query"] = q },
+                PermissionCategory.CategoryC_PersonalInformation,
+                false, text, lang);
+        }
+
+        // 10.7. Open allowlisted folder or file by name
+        if ((lower.Contains("folder") || lower.Contains("file")) &&
+            (lower.Contains("open") || lower.Contains("khol") || lower.Contains("dikhao")))
+        {
+            string targetName = Regex.Replace(
+                text,
+                @"(?i)(hey\s+)?jarvis|\b(open|kholo|khol|dikhao|kar\s*do|kr\s*do|karo|kro|krde|karde|folder|file|laptop|computer|pc|windows|se|me|mein|m|par|pe|mere|mera|ye|ko|in|from|my|the|on)\b",
+                " ");
+            targetName = Regex.Replace(targetName, @"\s+", " ").Trim(',', '.', ':');
+            if (!string.IsNullOrWhiteSpace(targetName))
+            {
+                return new RoutedIntent(
+                    TargetDevice.Windows,
+                    "files.open",
+                    new() { ["folder"] = "all", ["file"] = targetName },
+                    PermissionCategory.CategoryC_PersonalInformation,
+                    false, text, lang);
+            }
+        }
+
         // 11. Summarize file
         if (lower.Contains("summary") || lower.Contains("summarize") || lower.Contains("summarise"))
         {

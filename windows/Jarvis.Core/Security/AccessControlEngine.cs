@@ -55,6 +55,7 @@ public sealed class AccessControlEngine
         ["maps.route"] = PermissionCategory.CategoryB_DeviceOperations,
         ["calendar.create"] = PermissionCategory.CategoryB_DeviceOperations,
         ["notify.send"] = PermissionCategory.CategoryB_DeviceOperations,
+        ["handoff.send"] = PermissionCategory.CategoryB_DeviceOperations,
         ["workflow.execute"] = PermissionCategory.CategoryB_DeviceOperations,
 
         // Category C: Personal Information
@@ -75,6 +76,7 @@ public sealed class AccessControlEngine
         ["power.logout"] = PermissionCategory.CategoryD_SensitiveActions,
         ["power.restart"] = PermissionCategory.CategoryD_SensitiveActions,
         ["power.shutdown"] = PermissionCategory.CategoryD_SensitiveActions,
+        ["files.delete"] = PermissionCategory.CategoryD_SensitiveActions,
         ["security.lockdown"] = PermissionCategory.CategoryD_SensitiveActions,
         ["security.revoke_device"] = PermissionCategory.CategoryD_SensitiveActions
     };

@@ -229,6 +229,26 @@ class JarvisAndroidTests {
     }
 
     @Test
+    fun hinglishRouter_supportsFolderFindOpenDownloadAndConfirmedDelete() {
+        val find = HinglishCommandRouter.route("Jarvis, laptop mein Jarvis folder dhundh kar do")
+        assertEquals("files.search", find.action)
+        assertEquals("Jarvis", find.parameters["query"])
+
+        val open = HinglishCommandRouter.route("laptop par Jarvis folder open karo")
+        assertEquals("files.open", open.action)
+        assertEquals("Jarvis", open.parameters["file"])
+
+        val dl = HinglishCommandRouter.route("laptop se resume.pdf download kar do")
+        assertEquals("files.download", dl.action)
+        assertEquals("resume.pdf", dl.parameters["file"])
+
+        val del = HinglishCommandRouter.route("laptop se temp.txt file delete kar do")
+        assertEquals("files.delete", del.action)
+        assertEquals(PermissionCategory.CategoryD_SensitiveActions, del.category)
+        assertEquals("temp.txt", del.parameters["file"])
+    }
+
+    @Test
     fun reconnectGuard_preventsDuplicateLoops() {
         // Verify AtomicBoolean single-owner reconnect guard semantics used by JarvisMeshClient
         val guard = java.util.concurrent.atomic.AtomicBoolean(false)

@@ -189,6 +189,8 @@ public sealed class DesktopAutomationEngine
                 "files.summarize" => await HandleSummarizeFileAsync(request, localSummarizer),
                 "files.create_note" => HandleCreateNote(request),
                 "files.open" => HandleOpenFile(request),
+                "files.delete" => HandleDeleteFileOrFolder(request),
+                "handoff.send" => HandleHandoffSend(request),
                 "screen.capture" => HandleScreenshot(request),
                 "power.logout" => HandlePowerAction(request, "logout"),
                 "power.restart" => HandlePowerAction(request, "restart"),
@@ -479,18 +481,67 @@ public sealed class DesktopAutomationEngine
 
     private CommandResponse HandleSearchFiles(CommandRequest req)
     {
-        string folder = req.Parameters.GetValueOrDefault("folder", "downloads");
-        string pattern = req.Parameters.GetValueOrDefault("pattern", "*");
-        string path = ResolveSafePath(folder);
+        string folder = req.Parameters.GetValueOrDefault("folder", "all");
+        string query = req.Parameters.GetValueOrDefault("query", req.Parameters.GetValueOrDefault("pattern", "")).Trim();
+        var results = SearchAllowlistedEntries(folder, query, maxResults: 25);
 
-        var matches = Directory.EnumerateFiles(path, pattern, SearchOption.TopDirectoryOnly)
-            .Select(f => new FileInfo(f))
-            .OrderByDescending(f => f.LastWriteTimeUtc)
-            .Take(20)
-            .Select(f => new { f.Name, f.Length, LastWriteUtc = f.LastWriteTimeUtc })
-            .ToList();
+        if (results.Count == 0)
+            return new CommandResponse(req.CommandId, true, $"No matching folders or files found for '{query}' in allowlisted directories.", "[]");
 
-        return new CommandResponse(req.CommandId, true, $"Found {matches.Count} matching files in {folder}.", JsonSerializer.Serialize(matches));
+        string preview = string.Join("\n", results.Take(8).Select(r => $"• [{r.Kind}] [{r.FolderAlias}] {r.RelativePath}"));
+        return new CommandResponse(
+            req.CommandId,
+            true,
+            $"Found {results.Count} match(es) for '{query}':\n{preview}",
+            JsonSerializer.Serialize(results));
+    }
+
+    private sealed record AllowlistedSearchHit(string Kind, string FolderAlias, string Name, string RelativePath, string FullPath, long SizeBytes);
+
+    private List<AllowlistedSearchHit> SearchAllowlistedEntries(string folderAlias, string query, int maxResults = 25)
+    {
+        string cleanQuery = query.Trim('*', ' ');
+        var roots = folderAlias.Equals("all", StringComparison.OrdinalIgnoreCase)
+            ? _allowedFolders.ToList()
+            : _allowedFolders.Where(kv => kv.Key.Equals(folderAlias, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        var hits = new List<AllowlistedSearchHit>();
+        var enumOpts = new EnumerationOptions { IgnoreInaccessible = true, RecurseSubdirectories = true, MaxRecursionDepth = 3 };
+
+        foreach (var kv in roots)
+        {
+            if (!Directory.Exists(kv.Value)) continue;
+            try
+            {
+                // Search folders first
+                foreach (string dir in Directory.EnumerateDirectories(kv.Value, "*", enumOpts))
+                {
+                    string name = Path.GetFileName(dir);
+                    if (string.IsNullOrEmpty(cleanQuery) || name.Contains(cleanQuery, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string rel = Path.GetRelativePath(kv.Value, dir).Replace('\\', '/');
+                        hits.Add(new AllowlistedSearchHit("Folder", kv.Key, name, rel, dir, 0));
+                        if (hits.Count >= maxResults) return hits;
+                    }
+                }
+                // Then search files
+                foreach (string file in Directory.EnumerateFiles(kv.Value, "*", enumOpts))
+                {
+                    string name = Path.GetFileName(file);
+                    if (name.EndsWith(".jarvispart", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (string.IsNullOrEmpty(cleanQuery) || name.Contains(cleanQuery, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string rel = Path.GetRelativePath(kv.Value, file).Replace('\\', '/');
+                        long len = 0;
+                        try { len = new FileInfo(file).Length; } catch { }
+                        hits.Add(new AllowlistedSearchHit("File", kv.Key, name, rel, file, len));
+                        if (hits.Count >= maxResults) return hits;
+                    }
+                }
+            }
+            catch { }
+        }
+        return hits;
     }
 
     private CommandResponse HandleReadFile(CommandRequest req)
@@ -542,12 +593,12 @@ public sealed class DesktopAutomationEngine
 
     private CommandResponse HandleOpenFile(CommandRequest req)
     {
-        string folder = req.Parameters.GetValueOrDefault("folder", "downloads");
-        string file = req.Parameters.GetValueOrDefault("file", "");
+        string folder = req.Parameters.GetValueOrDefault("folder", "all");
+        string file = req.Parameters.GetValueOrDefault("file", req.Parameters.GetValueOrDefault("query", "")).Trim();
 
         if (file.Equals("latest_pdf", StringComparison.OrdinalIgnoreCase))
         {
-            string dir = ResolveSafePath(folder);
+            string dir = ResolveSafePath(folder.Equals("all", StringComparison.OrdinalIgnoreCase) ? "downloads" : folder);
             var latest = Directory.EnumerateFiles(dir, "*.pdf")
                 .Select(f => new FileInfo(f))
                 .OrderByDescending(f => f.LastWriteTimeUtc)
@@ -558,12 +609,108 @@ public sealed class DesktopAutomationEngine
             return new CommandResponse(req.CommandId, true, $"Opened latest PDF '{latest.Name}' from {folder}.");
         }
 
-        string safePath = ResolveSafePath(folder, file);
-        if (!File.Exists(safePath) && !Directory.Exists(safePath))
-            return new CommandResponse(req.CommandId, false, $"Target '{file}' not found in {folder}.");
+        // Direct allowlisted root open (e.g. folder="downloads", file="")
+        if (!folder.Equals("all", StringComparison.OrdinalIgnoreCase))
+        {
+            string safePath = ResolveSafePath(folder, file);
+            if (File.Exists(safePath) || Directory.Exists(safePath))
+            {
+                Process.Start(new ProcessStartInfo { FileName = safePath, UseShellExecute = true });
+                return new CommandResponse(req.CommandId, true, $"Opened '{(string.IsNullOrEmpty(file) ? folder : file)}'.");
+            }
+        }
 
-        Process.Start(new ProcessStartInfo { FileName = safePath, UseShellExecute = true });
-        return new CommandResponse(req.CommandId, true, $"Opened '{(string.IsNullOrEmpty(file) ? folder : file)}'.");
+        // Fallback: search allowlisted roots for a matching folder or file by name
+        if (!string.IsNullOrWhiteSpace(file))
+        {
+            if (_allowedFolders.TryGetValue(file.ToLowerInvariant(), out string? directRoot) && Directory.Exists(directRoot))
+            {
+                Process.Start(new ProcessStartInfo { FileName = directRoot, UseShellExecute = true });
+                return new CommandResponse(req.CommandId, true, $"Opened allowlisted folder '{file}'.");
+            }
+            var hit = SearchAllowlistedEntries(folder, file, maxResults: 1).FirstOrDefault();
+            if (hit is not null)
+            {
+                Process.Start(new ProcessStartInfo { FileName = hit.FullPath, UseShellExecute = true });
+                return new CommandResponse(req.CommandId, true, $"Opened {hit.Kind.ToLowerInvariant()} '{hit.Name}' ({hit.FolderAlias}/{hit.RelativePath}).");
+            }
+        }
+
+        return new CommandResponse(req.CommandId, false, $"Could not find '{file}' in any allowlisted folder (Desktop, Documents, Downloads, Pictures, Notes).");
+    }
+
+    private CommandResponse HandleDeleteFileOrFolder(CommandRequest req)
+    {
+        string folder = req.Parameters.GetValueOrDefault("folder", "all");
+        string target = req.Parameters.GetValueOrDefault("file", req.Parameters.GetValueOrDefault("query", "")).Trim();
+        if (string.IsNullOrWhiteSpace(target))
+            return new CommandResponse(req.CommandId, false, "Specify the exact allowlisted file or subfolder name to delete.");
+
+        string? resolvedPath = null;
+        string displayLabel = target;
+
+        if (!folder.Equals("all", StringComparison.OrdinalIgnoreCase))
+        {
+            string candidate = ResolveSafePath(folder, target);
+            if (File.Exists(candidate) || Directory.Exists(candidate))
+            {
+                resolvedPath = candidate;
+                displayLabel = $"{folder}/{target}";
+            }
+        }
+
+        if (resolvedPath is null)
+        {
+            var hit = SearchAllowlistedEntries(folder, target, maxResults: 1).FirstOrDefault();
+            if (hit is not null)
+            {
+                resolvedPath = ResolveSafePath(hit.FolderAlias, hit.RelativePath);
+                displayLabel = $"{hit.FolderAlias}/{hit.RelativePath}";
+            }
+        }
+
+        if (resolvedPath is null)
+            return new CommandResponse(req.CommandId, false, $"'{target}' was not found inside allowlisted folders.");
+
+        // Strictly forbid deleting any allowlisted root directory itself (Desktop, Documents, Downloads, etc.)
+        string normalizedTarget = Path.GetFullPath(resolvedPath).TrimEnd(Path.DirectorySeparatorChar);
+        foreach (string root in _allowedFolders.Values)
+        {
+            if (string.Equals(normalizedTarget, Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
+                return new CommandResponse(req.CommandId, false, "Safety rule: cannot delete a root allowlisted folder itself.");
+        }
+
+        if (File.Exists(resolvedPath))
+        {
+            File.Delete(resolvedPath);
+            return new CommandResponse(req.CommandId, true, $"Deleted file '{displayLabel}'.");
+        }
+        if (Directory.Exists(resolvedPath))
+        {
+            Directory.Delete(resolvedPath, recursive: true);
+            return new CommandResponse(req.CommandId, true, $"Deleted folder '{displayLabel}'.");
+        }
+
+        return new CommandResponse(req.CommandId, false, $"'{displayLabel}' no longer exists.");
+    }
+
+    private CommandResponse HandleHandoffSend(CommandRequest req)
+    {
+        string content = req.Parameters.GetValueOrDefault("content", "").Trim();
+        string title = req.Parameters.GetValueOrDefault("title", "Handoff from Phone").Trim();
+        if (string.IsNullOrWhiteSpace(content))
+            return new CommandResponse(req.CommandId, false, "Handoff content is empty.");
+
+        if (Uri.TryCreate(content, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp))
+        {
+            Process.Start(new ProcessStartInfo { FileName = uri.ToString(), UseShellExecute = true });
+            return new CommandResponse(req.CommandId, true, $"Opened handoff link on laptop: {uri}");
+        }
+
+        string safeName = $"Handoff_{DateTime.Now:yyyyMMdd_HHmmss}.md";
+        string safePath = ResolveSafePath("notes", safeName);
+        File.WriteAllText(safePath, $"# {title}\n\nReceived via J.A.R.V.I.S. Handoff on {DateTime.Now:f}\n\n{content}\n");
+        return new CommandResponse(req.CommandId, true, $"Saved handoff note '{safeName}' in JARVIS_Notes.", JsonSerializer.Serialize(new { path = safePath, fileName = safeName }));
     }
 
     private CommandResponse HandleScreenshot(CommandRequest req)

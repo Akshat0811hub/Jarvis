@@ -379,6 +379,50 @@ public sealed class JarvisEcosystemTests : IDisposable
     }
 
     [Fact]
+    public async Task FileOperations_SearchDeleteConfirmationAndHandoff_WorkSafely()
+    {
+        var acl = new AccessControlEngine(_secretStore, _ => true);
+        var detector = new HardwareDetector();
+        var auto = new DesktopAutomationEngine(acl, _database, detector);
+
+        var createRes = await auto.ExecuteAsync(
+            new CommandRequest("c-note", "files.create_note", new() { ["title"] = "JarvisDeleteTestNote", ["content"] = "temp" }),
+            "TestDevice",
+            isRemoteRequest: false);
+        Assert.True(createRes.Success);
+
+        var searchRes = await auto.ExecuteAsync(
+            new CommandRequest("c-search", "files.search", new() { ["folder"] = "all", ["query"] = "JarvisDeleteTestNote" }),
+            "TestDevice",
+            isRemoteRequest: false);
+        Assert.True(searchRes.Success);
+        Assert.Contains("JarvisDeleteTestNote", searchRes.Message);
+
+        // Delete MUST require Category D confirmation first
+        var unconfirmed = await auto.ExecuteAsync(
+            new CommandRequest("c-del-1", "files.delete", new() { ["folder"] = "notes", ["file"] = "JarvisDeleteTestNote.md" }),
+            "TestDevice",
+            isRemoteRequest: true);
+        Assert.False(unconfirmed.Success);
+        Assert.True(unconfirmed.RequiresConfirmation);
+        Assert.False(string.IsNullOrWhiteSpace(unconfirmed.ConfirmationToken));
+
+        var confirmed = await auto.ExecuteAsync(
+            new CommandRequest("c-del-2", "files.delete", new() { ["folder"] = "notes", ["file"] = "JarvisDeleteTestNote.md" }, UserConfirmed: true, ConfirmationToken: unconfirmed.ConfirmationToken),
+            "TestDevice",
+            isRemoteRequest: true);
+        Assert.True(confirmed.Success);
+        Assert.Contains("Deleted file", confirmed.Message);
+
+        var handoffRes = await auto.ExecuteAsync(
+            new CommandRequest("c-ho", "handoff.send", new() { ["title"] = "UnitTest", ["content"] = "Quick phone note" }),
+            "OnePlus",
+            isRemoteRequest: true);
+        Assert.True(handoffRes.Success);
+        Assert.Contains("Saved handoff note", handoffRes.Message);
+    }
+
+    [Fact]
     public async Task MeshServer_PowerResume_PrunesStaleStateAndPreservesQueuedAlerts()
     {
         var acl = new AccessControlEngine(_secretStore, _ => true);

@@ -846,11 +846,32 @@ public sealed class JarvisMeshServer : IDisposable
     {
         try
         {
-            string folder = req.Parameters.GetValueOrDefault("folder", "downloads");
-            string relPath = req.Parameters.GetValueOrDefault("file", "");
-            string safePath = _automation.ResolveSafePath(folder, relPath);
-            if (!File.Exists(safePath))
-                return new CommandResponse(req.CommandId, false, $"File '{relPath}' not found in {folder}.", Category: PermissionCategory.CategoryC_PersonalInformation);
+            string folder = req.Parameters.GetValueOrDefault("folder", "all");
+            string relPath = req.Parameters.GetValueOrDefault("file", "").Trim();
+            string? safePath = null;
+
+            if (!folder.Equals("all", StringComparison.OrdinalIgnoreCase))
+            {
+                string candidate = _automation.ResolveSafePath(folder, relPath);
+                if (File.Exists(candidate)) safePath = candidate;
+            }
+
+            if (safePath is null && !string.IsNullOrWhiteSpace(relPath))
+            {
+                var snap = _fileIndexEngine.RefreshNow();
+                var match = snap.Files.FirstOrDefault(f =>
+                    f.FileName.Contains(relPath, StringComparison.OrdinalIgnoreCase) ||
+                    f.RelativePath.Contains(relPath, StringComparison.OrdinalIgnoreCase));
+                if (match is not null)
+                {
+                    folder = match.FolderAlias;
+                    relPath = match.RelativePath;
+                    safePath = _automation.ResolveSafePath(folder, relPath);
+                }
+            }
+
+            if (safePath is null || !File.Exists(safePath))
+                return new CommandResponse(req.CommandId, false, $"File '{relPath}' not found in allowlisted folders.", Category: PermissionCategory.CategoryC_PersonalInformation);
 
             var fi = new FileInfo(safePath);
             if (fi.Length > 10 * 1024 * 1024)

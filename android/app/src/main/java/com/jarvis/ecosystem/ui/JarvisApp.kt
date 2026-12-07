@@ -367,6 +367,31 @@ fun JarvisApp(
             return
         }
 
+        if (intent.action == "files.download") {
+            val folder = intent.parameters["folder"] ?: "all"
+            val fileQuery = intent.parameters["file"] ?: ""
+            commandStatusLabel = "DOWNLOADING (SHA-256)..."
+            scope.launch {
+                meshClient.downloadFileFromLaptop(folder, fileQuery)
+                    .onSuccess { (name, bytes) ->
+                        val out = File(context.getExternalFilesDir(null), name)
+                        out.writeBytes(bytes)
+                        commandStatusLabel = "DOWNLOADED"
+                        val msg = "[CONFIRMED] Downloaded '$name' (${bytes.size / 1024} KB, SHA-256 verified) to phone."
+                        transcript = transcript + "JARVIS: $msg"
+                        logEvent("files.download", true, msg)
+                        onSpeak("Downloaded $name to your phone.")
+                    }
+                    .onFailure { err ->
+                        commandStatusLabel = "DOWNLOAD FAILED"
+                        val msg = "[FAILED] Could not download '$fileQuery': ${err.message}"
+                        transcript = transcript + "JARVIS: $msg"
+                        logEvent("files.download", false, msg)
+                    }
+            }
+            return
+        }
+
         commandStatusLabel = "SENT → AWAITING LAPTOP"
         scope.launch {
             val req = CommandRequest(UUID.randomUUID().toString(), intent.action, intent.parameters)
@@ -1380,6 +1405,66 @@ fun JarvisApp(
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) { Text("Open ChatGPT on Laptop") }
+                            }
+                        }
+                        item {
+                            var handoffInput by remember { mutableStateOf("") }
+                            var handoffStatus by remember { mutableStateOf("") }
+                            ConsoleCard("Handoff (Send Link or Note to Laptop)") {
+                                OutlinedTextField(
+                                    value = handoffInput,
+                                    onValueChange = { handoffInput = it },
+                                    label = { Text("Paste https:// link or type a note...") },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Button(
+                                    enabled = !lockdownActive && handoffInput.isNotBlank(),
+                                    onClick = {
+                                        val content = handoffInput.trim()
+                                        handoffInput = ""
+                                        handoffStatus = "Sending to laptop..."
+                                        scope.launch {
+                                            val req = CommandRequest(UUID.randomUUID().toString(), "handoff.send", mapOf("content" to content, "title" to "Phone Handoff"))
+                                            meshClient.sendCommand(req)
+                                                .onSuccess { resp -> handoffStatus = resp.message }
+                                                .onFailure { err -> handoffStatus = "Failed: ${err.message}" }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Send to Laptop") }
+                                if (handoffStatus.isNotBlank()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(handoffStatus, color = AccentTeal, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                        item {
+                            ConsoleCard("Routine Templates (6 Built-In)") {
+                                val routineRows = listOf(
+                                    listOf(
+                                        "Start Coding" to { executeNaturalCommand("open vscode on laptop"); executeNaturalCommand("open github on laptop") },
+                                        "Morning Brief" to { executeNaturalCommand("Jarvis, laptop ki battery kitni hai?"); executeNaturalCommand("Jarvis, laptop storage status batao") }
+                                    ),
+                                    listOf(
+                                        "Meeting Mode" to { executeNaturalCommand("mute laptop"); executeNaturalCommand("open calendar on laptop") },
+                                        "Client Follow-up" to { executeNaturalCommand("open gmail on laptop"); executeNaturalCommand("Jarvis, mere laptop par ek document create karo.") }
+                                    ),
+                                    listOf(
+                                        "Send to Laptop" to { executeNaturalCommand("Jarvis, Downloads folder mein latest PDF kholo") },
+                                        "Wrap Up" to { executeNaturalCommand("Jarvis, laptop ki battery kitni hai?"); executeNaturalCommand("Jarvis, laptop lock kar do") }
+                                    )
+                                )
+                                routineRows.forEach { row ->
+                                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        row.forEach { (label, run) ->
+                                            OutlinedButton(
+                                                onClick = run,
+                                                modifier = Modifier.weight(1f)
+                                            ) { Text(label, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                        }
+                                    }
+                                }
                             }
                         }
                         item {

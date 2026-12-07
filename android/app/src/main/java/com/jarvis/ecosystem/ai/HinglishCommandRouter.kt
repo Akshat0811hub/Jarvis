@@ -130,6 +130,81 @@ object HinglishCommandRouter {
             )
         }
 
+        // Delete allowlisted file/folder on laptop (Category D - ALWAYS requires explicit confirmation)
+        if ((lower.contains("delete") || lower.contains("hata do") || lower.contains("remove")) &&
+            (lower.contains("file") || lower.contains("folder") || lower.contains("pdf") || lower.contains("document") || mentionsLaptop)) {
+            val targetName = text
+                .replace(Regex("(?i)^\\s*(hey\\s+|ok\\s+)?(one\\s*plus|jarvis)[,\\s:]*"), "")
+                .replace(Regex("(?i)\\b(delete|remove|hata\\s*do|hatao|kar\\s*do|kr\\s*do|karo|kro|krde|karde|file|folder|laptop|computer|pc|windows|se|me|mein|m|par|pe|mere|mera|ye|ko|from|my|the|on)\\b"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim(' ', ',', '.', ':')
+            if (targetName.isNotBlank()) {
+                return RoutedIntent(
+                    TargetDevice.Windows,
+                    "files.delete",
+                    mapOf("folder" to "all", "file" to targetName),
+                    PermissionCategory.CategoryD_SensitiveActions,
+                    false, text, lang
+                )
+            }
+        }
+
+        // Download file from laptop to phone (SHA-256 verified)
+        if ((lower.contains("download") || lower.contains("phone mein bhej") || lower.contains("phone me bhej")) &&
+            !lower.contains("update")) {
+            val targetName = text
+                .replace(Regex("(?i)^\\s*(hey\\s+|ok\\s+)?(one\\s*plus|jarvis)[,\\s:]*"), "")
+                .replace(Regex("(?i)\\b(download|bhej\\s*do|bhejo|kar\\s*do|kr\\s*do|karo|kro|krde|karde|file|folder|laptop|computer|pc|phone|mobile|se|me|mein|m|par|pe|mere|mera|ye|ko|from|to|my|the|on)\\b"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim(' ', ',', '.', ':')
+            if (targetName.isNotBlank()) {
+                return RoutedIntent(
+                    TargetDevice.Windows,
+                    "files.download",
+                    mapOf("folder" to "all", "file" to targetName),
+                    PermissionCategory.CategoryC_PersonalInformation,
+                    false, text, lang
+                )
+            }
+        }
+
+        // Find / Search folder or file across allowlisted directories
+        if ((lower.contains("dhundh") || lower.contains("dhund") || lower.contains("find ") || lower.contains("search ")) &&
+            (lower.contains("folder") || lower.contains("file") || lower.contains("pdf") || lower.contains("document") || lower.contains("downloads") || lower.contains("desktop"))) {
+            val q = text
+                .replace(Regex("(?i)^\\s*(hey\\s+|ok\\s+)?(one\\s*plus|jarvis)[,\\s:]*"), "")
+                .replace(Regex("(?i)\\b(dhundh|dhund|find|search|kar\\s*do|kr\\s*do|kar\\s*ke|krke|karo|kro|do|de|folder|file|laptop|computer|pc|windows|phone|mobile|se|me|mein|m|par|pe|mere|mera|ye|ko|in|from|my|the|on)\\b"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim(' ', ',', '.', ':')
+            return RoutedIntent(
+                TargetDevice.Windows,
+                "files.search",
+                mapOf("folder" to "all", "query" to q),
+                PermissionCategory.CategoryC_PersonalInformation,
+                false, text, lang
+            )
+        }
+
+        // Open allowlisted folder or file by name
+        if ((lower.contains("folder") || lower.contains("file")) &&
+            (lower.contains("open") || lower.contains("khol") || lower.contains("dikhao")) &&
+            !lower.contains("latest pdf")) {
+            val targetName = text
+                .replace(Regex("(?i)^\\s*(hey\\s+|ok\\s+)?(one\\s*plus|jarvis)[,\\s:]*"), "")
+                .replace(Regex("(?i)\\b(open|kholo|khol|dikhao|kar\\s*do|kr\\s*do|karo|kro|krde|karde|folder|file|laptop|computer|pc|windows|se|me|mein|m|par|pe|mere|mera|ye|ko|in|from|my|the|on)\\b"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim(' ', ',', '.', ':')
+            if (targetName.isNotBlank()) {
+                return RoutedIntent(
+                    TargetDevice.Windows,
+                    "files.open",
+                    mapOf("folder" to "all", "file" to targetName),
+                    PermissionCategory.CategoryC_PersonalInformation,
+                    false, text, lang
+                )
+            }
+        }
+
         if (lower.contains("kahan hai") || lower.contains("where is") || lower.contains("location") || lower.contains("locate")) {
             val locTarget = when {
                 mentionsLaptop -> TargetDevice.Windows

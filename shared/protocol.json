@@ -71,6 +71,8 @@
     { "id": "files.summarize", "target": "windows", "category": "C", "description": "Summarize an allowlisted document locally using Ollama" },
     { "id": "files.create_note", "target": "windows", "category": "C", "description": "Create a note or document inside the approved JARVIS Notes folder" },
     { "id": "files.open", "target": "windows", "category": "C", "description": "Open an allowlisted file or folder in its default viewer" },
+    { "id": "files.delete", "target": "windows", "category": "D", "requiresConfirmation": true, "description": "Delete an allowlisted file or subfolder (requires explicit confirmation; never deletes root folders)" },
+    { "id": "handoff.send", "target": "both", "category": "B", "description": "Send a link or note seamlessly between phone and laptop" },
     { "id": "screen.capture", "target": "windows", "category": "C", "requiresExplicitGrant": true, "description": "Capture a screenshot with explicit user permission" },
     { "id": "ai.chat", "target": "windows", "category": "A", "description": "Process a natural-language prompt via local-first Ollama AI" },
     { "id": "ai.vision", "target": "windows", "category": "A", "description": "Analyze an image privately via local-first Ollama multimodal vision model" },
