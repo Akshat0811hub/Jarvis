@@ -13,7 +13,7 @@ object HinglishCommandRouter {
     fun route(rawInput: String): RoutedIntent {
         val text = rawInput.trim()
         val lower = text.lowercase()
-            .replace(Regex("^(hey\\s+)?jarvis[,\\s:]*"), "")
+            .replace(Regex("^(hey\\s+|ok\\s+)?(one\\s*plus|jarvis)[,\\s:]*"), "")
             .trim()
 
         val lang = detectLanguage(lower)
@@ -31,8 +31,9 @@ object HinglishCommandRouter {
         }
 
         val mentionsPhone = lower.contains("phone") || lower.contains("oneplus") || lower.contains("mobile")
-        val mentionsLaptop = lower.contains("laptop") || lower.contains("pc") || lower.contains("windows")
+        val mentionsLaptop = lower.contains("laptop") || lower.contains("pc") || lower.contains("windows") || lower.contains("computer")
         val mentionsBoth = lower.contains("dono") || lower.contains("both") || (mentionsPhone && mentionsLaptop)
+        val deviceExplicitlySpecified = mentionsPhone || mentionsLaptop || mentionsBoth
 
         val target = when {
             mentionsBoth -> TargetDevice.Both
@@ -75,35 +76,35 @@ object HinglishCommandRouter {
         // Navigation & Route ("tell me the route for India Gate from my location")
         if (lower.contains("route") || lower.contains("directions") || lower.contains("navigate to") || lower.contains("rasta")) {
             val dest = text
-                .replace(Regex("(?i)(hey\\s+)?jarvis|tell\\s*me\\s*(the\\s*)?|route\\s*(for|to)?|directions\\s*(for|to)?|navigate\\s*to|from\\s*my\\s*location|ka\\s*rasta\\s*batao|rasta|on\\s*laptop"), " ")
+                .replace(Regex("(?i)(hey\\s+|ok\\s+)?(one\\s*plus|jarvis)|tell\\s*me\\s*(the\\s*)?|route\\s*(for|to)?|directions\\s*(for|to)?|navigate\\s*to|from\\s*my\\s*location|ka\\s*rasta\\s*batao|rasta|on\\s*laptop|on\\s*phone"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim(' ', ',', '.', '?')
             if (dest.isNotBlank()) {
                 val navTarget = if (mentionsLaptop) TargetDevice.Windows else TargetDevice.Android
-                return RoutedIntent(navTarget, "maps.route", mapOf("destination" to dest), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+                return RoutedIntent(navTarget, "maps.route", mapOf("destination" to dest), PermissionCategory.CategoryB_DeviceOperations, false, text, lang, needsDeviceClarification = !deviceExplicitlySpecified)
             }
         }
 
         // Play Song / Video on YouTube ("play kesariya on youtube")
         if ((lower.startsWith("play ") || lower.contains("song") || lower.contains("bajao")) && !lower.contains("play music") && !lower.contains("play_pause")) {
             val query = text
-                .replace(Regex("(?i)(hey\\s+)?jarvis|\\bplay\\b|on\\s*youtube|youtube\\s*(par|pe)?|bajao|song|gaana|gana|chalao|on\\s*(my\\s*)?laptop|on\\s*(my\\s*)?phone"), " ")
+                .replace(Regex("(?i)(hey\\s+|ok\\s+)?(one\\s*plus|jarvis)|\\bplay\\b|on\\s*youtube|youtube\\s*(par|pe)?|bajao|song|gaana|gana|chalao|on\\s*(my\\s*)?laptop|on\\s*(my\\s*)?phone"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim(' ', ',', '.')
             if (query.isNotBlank()) {
                 val playTarget = if (mentionsLaptop) TargetDevice.Windows else TargetDevice.Android
-                return RoutedIntent(playTarget, "youtube.play", mapOf("query" to query), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+                return RoutedIntent(playTarget, "youtube.play", mapOf("query" to query), PermissionCategory.CategoryB_DeviceOperations, false, text, lang, needsDeviceClarification = !deviceExplicitlySpecified)
             }
         }
 
         // Calendar block ("block my calendar for Team Meeting")
         if (lower.contains("calendar") && (lower.ContainsOr("block", "schedule", "add", "event"))) {
             val title = text
-                .replace(Regex("(?i)(hey\\s+)?jarvis|block\\s*(my\\s*)?calendar\\s*(for|on)?|schedule|add\\s*to\\s*calendar|calendar|on\\s*laptop"), " ")
+                .replace(Regex("(?i)(hey\\s+|ok\\s+)?(one\\s*plus|jarvis)|block\\s*(my\\s*)?calendar\\s*(for|on)?|schedule|add\\s*to\\s*calendar|calendar|on\\s*laptop|on\\s*phone"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim(' ', ',', '.')
             val calTarget = if (mentionsLaptop) TargetDevice.Windows else TargetDevice.Android
-            return RoutedIntent(calTarget, "calendar.create", mapOf("title" to title.ifBlank { "Blocked Time" }), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+            return RoutedIntent(calTarget, "calendar.create", mapOf("title" to title.ifBlank { "Blocked Time" }), PermissionCategory.CategoryB_DeviceOperations, false, text, lang, needsDeviceClarification = !deviceExplicitlySpecified)
         }
 
         // Timer ("set timer for 5 minutes")
@@ -214,7 +215,8 @@ object HinglishCommandRouter {
             return RoutedIntent(TargetDevice.Windows, "files.open", mapOf("folder" to "documents", "file" to ""), PermissionCategory.CategoryC_PersonalInformation, false, text, lang)
         }
 
-        // Open / Close Apps & Web Apps (Laptop + Phone)
+        // Open / Close Apps & Web Apps (asks Laptop vs Phone if ambiguous for cross-platform apps!)
+        val crossPlatformApps = setOf("whatsapp", "gmail", "youtube", "chrome", "spotify", "settings", "maps", "instagram")
         val allowedApps = listOf(
             "whatsapp", "gmail", "youtube", "chrome", "edge", "notepad", "calculator",
             "explorer", "vscode", "spotify", "settings", "taskmanager", "github",
@@ -226,7 +228,8 @@ object HinglishCommandRouter {
                     return RoutedIntent(TargetDevice.Windows, "app.close", mapOf("app" to app), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
                 }
                 val appTarget = if (mentionsPhone && !mentionsLaptop) TargetDevice.Android else TargetDevice.Windows
-                return RoutedIntent(appTarget, "app.open", mapOf("app" to app), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+                val ambiguous = !deviceExplicitlySpecified && app in crossPlatformApps
+                return RoutedIntent(appTarget, "app.open", mapOf("app" to app), PermissionCategory.CategoryB_DeviceOperations, false, text, lang, needsDeviceClarification = ambiguous)
             }
         }
 

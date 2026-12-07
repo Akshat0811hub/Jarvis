@@ -4,7 +4,7 @@
     Uses official Android SDK platform-tools (adb.exe). Zero bootloader/root changes.
 #>
 param(
-    [string]$ApkPath = "$PSScriptRoot\..\dist\android\JARVIS-Android-1.7.0-signed.apk"
+    [string]$ApkPath = "$PSScriptRoot\..\dist\android\JARVIS-Android-1.8.0-signed.apk"
 )
 
 $ErrorActionPreference = "Stop"
@@ -23,4 +23,8 @@ Write-Host "Checking connected Android devices..."
 
 Write-Host "`nInstalling $ApkPath ..." -ForegroundColor Yellow
 & $adb install -r -d $ApkPath
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "`nADB install failed (exit code $LASTEXITCODE). On your OnePlus 13, pull down the USB notification, choose 'Transfer files', ensure USB Debugging is ON, and accept 'Allow USB debugging'." -ForegroundColor Red
+    exit $LASTEXITCODE
+}
 Write-Host "Installation complete! Launch J.A.R.V.I.S. on your OnePlus 13." -ForegroundColor Green

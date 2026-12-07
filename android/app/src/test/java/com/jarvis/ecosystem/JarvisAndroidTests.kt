@@ -100,6 +100,20 @@ class JarvisAndroidTests {
         val rCal = HinglishCommandRouter.route("block my calendar for Team Meeting")
         assertEquals("calendar.create", rCal.action)
         assertEquals("Team Meeting", rCal.parameters["title"])
+
+        // Wake phrase "hey oneplus" + ambiguous vs explicit device clarification
+        val rAmbig = HinglishCommandRouter.route("hey oneplus open youtube")
+        assertEquals("app.open", rAmbig.action)
+        assertEquals("youtube", rAmbig.parameters["app"])
+        assertTrue(rAmbig.needsDeviceClarification)
+
+        val rExplicitLaptop = HinglishCommandRouter.route("hey oneplus open youtube on laptop")
+        assertEquals(TargetDevice.Windows, rExplicitLaptop.target)
+        assertFalse(rExplicitLaptop.needsDeviceClarification)
+
+        val rExplicitPhone = HinglishCommandRouter.route("hey oneplus open whatsapp on phone")
+        assertEquals(TargetDevice.Android, rExplicitPhone.target)
+        assertFalse(rExplicitPhone.needsDeviceClarification)
     }
 
     @Test

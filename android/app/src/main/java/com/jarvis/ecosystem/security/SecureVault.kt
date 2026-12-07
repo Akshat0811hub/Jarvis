@@ -186,6 +186,20 @@ class SecureVault(context: Context) {
         prefs.edit().remove("voice_calibration_meta").apply()
     }
 
+    // Opt-in hands-free wake-word settings (OFF by default for privacy)
+    fun isHandsFreeEnabled(): Boolean = prefs.getBoolean("hands_free_enabled", false)
+
+    fun setHandsFreeEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("hands_free_enabled", enabled).apply()
+    }
+
+    fun getWakePhrase(): String = prefs.getString("wake_phrase", "hey oneplus") ?: "hey oneplus"
+
+    fun setWakePhrase(phrase: String) {
+        val clean = phrase.trim().lowercase().ifBlank { "hey oneplus" }
+        prefs.edit().putString("wake_phrase", clean).apply()
+    }
+
     /**
      * Saves the encrypted laptop file catalog locally so it remains browsable and searchable
      * even after the Windows laptop is completely powered off.

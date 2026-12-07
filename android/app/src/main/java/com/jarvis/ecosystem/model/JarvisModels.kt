@@ -125,7 +125,8 @@ data class RoutedIntent(
     val category: PermissionCategory,
     val isEmergencyLockdown: Boolean,
     val originalText: String,
-    val detectedLanguage: String
+    val detectedLanguage: String,
+    val needsDeviceClarification: Boolean = false
 )
 
 data class ActivityLogItem(

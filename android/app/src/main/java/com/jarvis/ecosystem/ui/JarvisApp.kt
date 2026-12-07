@@ -40,6 +40,7 @@ import com.jarvis.ecosystem.pairing.QrParseResult
 import com.jarvis.ecosystem.security.OtaReleaseManifest
 import com.jarvis.ecosystem.security.OtaVerifier
 import com.jarvis.ecosystem.security.SecureVault
+import com.jarvis.ecosystem.service.HandsFreeVoiceListener
 import com.jarvis.ecosystem.service.JarvisDeviceAdminReceiver
 import com.jarvis.ecosystem.service.JarvisNotificationListener
 import com.jarvis.ecosystem.service.PhoneAssistantActions
@@ -105,7 +106,13 @@ fun JarvisApp(
     }
     var activityLogs by remember { mutableStateOf(listOf<ActivityLogItem>()) }
     var pendingConfirmation by remember { mutableStateOf<Pair<CommandRequest, String>?>(null) }
+    var pendingDeviceChoice by remember { mutableStateOf<RoutedIntent?>(null) }
     var confirmDeleteDialog by remember { mutableStateOf<String?>(null) } // "location" or "memory"
+
+    // Hands-Free Wake-Word state (explicit opt-in, persisted)
+    var handsFreeEnabled by remember { mutableStateOf(vault.isHandsFreeEnabled()) }
+    var wakePhrase by remember { mutableStateOf(vault.getWakePhrase()) }
+    var handsFreeStatus by remember { mutableStateOf(if (vault.isHandsFreeEnabled()) "Starting Hands-Free..." else "Hands-Free Mic OFF") }
 
     // Pairing state (empty IP field by default — no hardcoded address!)
     var pairLanIp by remember { mutableStateOf(pairedLaptop?.lanEndpoint ?: "") }
@@ -179,11 +186,7 @@ fun JarvisApp(
         onSpeak("Emergency lockdown active.")
     }
 
-    fun executeNaturalCommand(raw: String) {
-        if (raw.isBlank()) return
-        transcript = transcript + "YOU: $raw"
-        val intent = HinglishCommandRouter.route(raw)
-
+    fun executeResolvedIntent(intent: RoutedIntent) {
         if (intent.isEmergencyLockdown) {
             triggerLockdown("Voice/command lockdown")
             return
@@ -295,6 +298,76 @@ fun JarvisApp(
                 logEvent(intent.action, false, msg)
             }
         }
+    }
+
+    fun executeNaturalCommand(raw: String, allowDeviceClarification: Boolean = true) {
+        if (raw.isBlank()) return
+
+        // Handle spoken/typed follow-up if JARVIS asked "Laptop or Phone?"
+        val awaiting = pendingDeviceChoice
+        if (awaiting != null) {
+            val ans = raw.lowercase().trim()
+            when {
+                ans.contains("laptop") || ans.contains("pc") || ans.contains("windows") -> {
+                    pendingDeviceChoice = null
+                    transcript = transcript + "YOU: Laptop"
+                    executeResolvedIntent(awaiting.copy(target = TargetDevice.Windows, needsDeviceClarification = false))
+                    return
+                }
+                ans.contains("phone") || ans.contains("mobile") || ans.contains("oneplus") -> {
+                    pendingDeviceChoice = null
+                    transcript = transcript + "YOU: Phone"
+                    executeResolvedIntent(awaiting.copy(target = TargetDevice.Android, needsDeviceClarification = false))
+                    return
+                }
+                ans.contains("cancel") || ans.contains("never mind") || ans.contains("chhodo") -> {
+                    pendingDeviceChoice = null
+                    transcript = transcript + "JARVIS: Cancelled."
+                    return
+                }
+            }
+            pendingDeviceChoice = null
+        }
+
+        transcript = transcript + "YOU: $raw"
+        val intent = HinglishCommandRouter.route(raw)
+
+        // If user didn't specify Laptop vs Phone for a cross-device action, ask clearly!
+        if (allowDeviceClarification && intent.needsDeviceClarification && pairedLaptop != null) {
+            pendingDeviceChoice = intent
+            commandStatusLabel = "CHOOSE DEVICE"
+            val prompt = "Should I run '${intent.originalText}' on your Laptop or on your Phone?"
+            transcript = transcript + "JARVIS: $prompt"
+            onSpeak("Should I open that on your laptop or phone?")
+            return
+        }
+
+        executeResolvedIntent(intent)
+    }
+
+    val handsFreeListener = remember {
+        HandsFreeVoiceListener(
+            context = context,
+            getWakePhrase = { wakePhrase },
+            isAwaitingFollowUp = { pendingDeviceChoice != null },
+            onStatusChanged = { st -> handsFreeStatus = st },
+            onWakeDetectedAwaitCommand = {
+                handsFreeStatus = "LISTENING FOR YOUR COMMAND..."
+                onSpeak("Yes?")
+            },
+            onCommandRecognized = { spoken ->
+                executeNaturalCommand(spoken, allowDeviceClarification = true)
+            }
+        )
+    }
+
+    DisposableEffect(handsFreeEnabled, lockdownActive) {
+        if (handsFreeEnabled && !lockdownActive) {
+            handsFreeListener.start()
+        } else {
+            handsFreeListener.stop()
+        }
+        onDispose { handsFreeListener.stop() }
     }
 
     // Category D Confirmation Dialog
@@ -710,11 +783,25 @@ fun JarvisApp(
                     }
 
                     JarvisScreen.VoiceEnrolment -> item {
-                        ConsoleCard("Push-to-Talk & On-Device Mic Calibration") {
-                            Text(
-                                "J.A.R.V.I.S. uses Android Push-to-Talk speech recognition (English, Hindi & Hinglish). Always-on wake-word is intentionally disabled until a local offline wake-word model is added.",
-                                color = TextSecondary,
-                                fontSize = 12.sp
+                        ConsoleCard("Hands-Free Wake Phrase & Mic Calibration") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Switch(checked = handsFreeEnabled, onCheckedChange = { enabled ->
+                                    handsFreeEnabled = enabled
+                                    vault.setHandsFreeEnabled(enabled)
+                                })
+                                Spacer(Modifier.width(10.dp))
+                                Text("Hands-Free Mic (Opt-In: Say '$wakePhrase')", color = TextPrimary, fontSize = 13.sp)
+                            }
+                            Text(handsFreeStatus, color = if (handsFreeEnabled) AccentTeal else TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(vertical = 6.dp))
+                            OutlinedTextField(
+                                value = wakePhrase,
+                                onValueChange = {
+                                    wakePhrase = it
+                                    vault.setWakePhrase(it)
+                                },
+                                label = { Text("Wake Phrase (default: hey oneplus)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
                             )
                             Spacer(Modifier.height(10.dp))
                             Text(
@@ -908,6 +995,70 @@ fun JarvisApp(
                                 animatePulse = animationsEnabled,
                                 onPairClick = { activeSubScreen = JarvisScreen.DevicePairing }
                             )
+                        }
+
+                        // HANDS-FREE WAKE BAR + DEVICE CLARIFICATION CARD
+                        item {
+                            ConsoleCard("Hands-Free Voice (${wakePhrase.uppercase()})") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (handsFreeEnabled) "Listening for '$wakePhrase'" else "Hands-Free Mic is OFF",
+                                            color = if (handsFreeEnabled) AccentTeal else TextPrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.sp
+                                        )
+                                        Text(handsFreeStatus, color = TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                    }
+                                    Switch(checked = handsFreeEnabled, onCheckedChange = { enabled ->
+                                        handsFreeEnabled = enabled
+                                        vault.setHandsFreeEnabled(enabled)
+                                    })
+                                }
+
+                                pendingDeviceChoice?.let { pending ->
+                                    Spacer(Modifier.height(10.dp))
+                                    Surface(
+                                        color = CanvasBlack,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, AccentTeal),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(Modifier.padding(12.dp)) {
+                                            Text(
+                                                "Where should I open '${pending.originalText}'?",
+                                                color = TextPrimary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.sp
+                                            )
+                                            Spacer(Modifier.height(8.dp))
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Button(
+                                                    onClick = {
+                                                        pendingDeviceChoice = null
+                                                        executeResolvedIntent(pending.copy(target = TargetDevice.Windows, needsDeviceClarification = false))
+                                                    },
+                                                    modifier = Modifier.weight(1f)
+                                                ) { Text("On Laptop") }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        pendingDeviceChoice = null
+                                                        executeResolvedIntent(pending.copy(target = TargetDevice.Android, needsDeviceClarification = false))
+                                                    },
+                                                    modifier = Modifier.weight(1f)
+                                                ) { Text("On Phone") }
+                                                TextButton(onClick = { pendingDeviceChoice = null }) {
+                                                    Text("Cancel", color = TextSecondary, fontSize = 12.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         // COMMAND COMPOSER & TRANSCRIPT
