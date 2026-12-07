@@ -5,8 +5,8 @@ import com.jarvis.ecosystem.model.RoutedIntent
 import com.jarvis.ecosystem.model.TargetDevice
 
 /**
- * Device-aware Hindi, English, and Hinglish natural command router.
- * Maps voice/text instructions strictly to typed commands — never arbitrary shell.
+ * Device-aware Hindi, English, and Hinglish AI Agent command router.
+ * Maps natural instructions strictly to real executable typed commands — never lies or pretends.
  */
 object HinglishCommandRouter {
 
@@ -36,9 +36,25 @@ object HinglishCommandRouter {
 
         val target = when {
             mentionsBoth -> TargetDevice.Both
-            mentionsLaptop && !mentionsPhone -> TargetDevice.Windows
             mentionsPhone && !mentionsLaptop -> TargetDevice.Android
             else -> TargetDevice.Windows
+        }
+
+        // ChatGPT with prompt: "chatgpt open krke uske andr ... likh do"
+        if (lower.contains("chatgpt") || lower.contains("chat gpt")) {
+            val cleaned = text
+                .replace(Regex("(?i)(hey\\s+)?jarvis|chat\\s*gpt|open\\s*(kar|kr|kro|karke|krke|karo)?|kholo|khol\\s*ke|uske\\s*(andar|andr|mein|me)|likh\\s*(do|de|dena)?|type\\s*(kar|kr|kro)?|pucho|ask|on\\s*(my\\s*)?laptop"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim(' ', ',', '.', ':')
+            return RoutedIntent(
+                target = TargetDevice.Windows,
+                action = "browser.chatgpt",
+                parameters = mapOf("prompt" to cleaned),
+                category = PermissionCategory.CategoryB_DeviceOperations,
+                isEmergencyLockdown = false,
+                originalText = text,
+                detectedLanguage = lang
+            )
         }
 
         if (lower.contains("kahan hai") || lower.contains("where is") || lower.contains("location") || lower.contains("locate")) {
@@ -54,8 +70,16 @@ object HinglishCommandRouter {
             return RoutedIntent(target, "system.battery", emptyMap(), PermissionCategory.CategoryA_Basic, false, text, lang)
         }
 
+        if (lower.contains("storage") || lower.contains("disk") || lower.contains("space")) {
+            return RoutedIntent(TargetDevice.Windows, "system.storage", emptyMap(), PermissionCategory.CategoryA_Basic, false, text, lang)
+        }
+
         if (lower.contains("ring") || lower.contains("bajao")) {
             return RoutedIntent(target, "device.ring", emptyMap(), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+        }
+
+        if (lower.contains("unlock")) {
+            return RoutedIntent(target, "device.unlock", emptyMap(), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
         }
 
         if (lower.contains("lock")) {
@@ -68,9 +92,31 @@ object HinglishCommandRouter {
         if (lower.contains("restart") || lower.contains("reboot")) {
             return RoutedIntent(TargetDevice.Windows, "power.restart", emptyMap(), PermissionCategory.CategoryD_SensitiveActions, false, text, lang)
         }
+        if (lower.contains("logout") || lower.contains("log out")) {
+            return RoutedIntent(TargetDevice.Windows, "power.logout", emptyMap(), PermissionCategory.CategoryD_SensitiveActions, false, text, lang)
+        }
         if (lower.contains("screenshot")) {
             return RoutedIntent(TargetDevice.Windows, "screen.capture", emptyMap(), PermissionCategory.CategoryC_PersonalInformation, false, text, lang)
         }
+
+        // Volume & Media
+        if (lower.contains("mute")) {
+            return RoutedIntent(TargetDevice.Windows, "media.volume", mapOf("operation" to "mute"), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+        }
+        if (lower.contains("volume up") || lower.contains("awaz badha")) {
+            return RoutedIntent(TargetDevice.Windows, "media.volume", mapOf("operation" to "up", "steps" to "5"), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+        }
+        if (lower.contains("volume down") || lower.contains("awaz kam")) {
+            return RoutedIntent(TargetDevice.Windows, "media.volume", mapOf("operation" to "down", "steps" to "5"), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+        }
+        if (lower.contains("pause") || lower.contains("play music") || lower.contains("resume")) {
+            return RoutedIntent(TargetDevice.Windows, "media.control", mapOf("operation" to "play_pause"), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+        }
+        if (lower.contains("next track") || lower.contains("next song") || lower.contains("agla gana")) {
+            return RoutedIntent(TargetDevice.Windows, "media.control", mapOf("operation" to "next"), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+        }
+
+        // Files & Folders
         if (lower.contains("latest pdf") || (lower.contains("downloads") && lower.contains("pdf"))) {
             return RoutedIntent(
                 TargetDevice.Windows,
@@ -80,7 +126,7 @@ object HinglishCommandRouter {
                 false, text, lang
             )
         }
-        if ((lower.contains("document") || lower.contains("note")) && (lower.contains("create") || lower.contains("banao"))) {
+        if ((lower.contains("document") || lower.contains("note")) && (lower.contains("create") || lower.contains("banao") || lower.contains("likh"))) {
             return RoutedIntent(
                 TargetDevice.Windows,
                 "files.create_note",
@@ -89,15 +135,33 @@ object HinglishCommandRouter {
                 false, text, lang
             )
         }
+        if (lower.contains("downloads") && (lower.contains("open") || lower.contains("khol"))) {
+            return RoutedIntent(TargetDevice.Windows, "files.open", mapOf("folder" to "downloads", "file" to ""), PermissionCategory.CategoryC_PersonalInformation, false, text, lang)
+        }
+        if (lower.contains("documents") && (lower.contains("open") || lower.contains("khol"))) {
+            return RoutedIntent(TargetDevice.Windows, "files.open", mapOf("folder" to "documents", "file" to ""), PermissionCategory.CategoryC_PersonalInformation, false, text, lang)
+        }
 
-        val allowedApps = listOf("chrome", "edge", "notepad", "calculator", "explorer", "vscode", "spotify", "settings")
+        // Open / Close Apps & Web Apps (Laptop + Phone)
+        val allowedApps = listOf(
+            "whatsapp", "gmail", "youtube", "chrome", "edge", "notepad", "calculator",
+            "explorer", "vscode", "spotify", "settings", "taskmanager", "github",
+            "drive", "maps", "instagram", "linkedin"
+        )
         for (app in allowedApps) {
-            if (lower.contains(app) && (lower.contains("open") || lower.contains("kholo") || lower.contains("start"))) {
-                return RoutedIntent(TargetDevice.Windows, "app.open", mapOf("app" to app), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+            if (lower.contains(app)) {
+                if (lower.contains("close") || lower.contains("band")) {
+                    return RoutedIntent(TargetDevice.Windows, "app.close", mapOf("app" to app), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+                }
+                val appTarget = if (mentionsPhone && !mentionsLaptop) TargetDevice.Android else TargetDevice.Windows
+                return RoutedIntent(appTarget, "app.open", mapOf("app" to app), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
             }
-            if (lower.contains(app) && (lower.contains("close") || lower.contains("band"))) {
-                return RoutedIntent(TargetDevice.Windows, "app.close", mapOf("app" to app), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
-            }
+        }
+
+        // Web Search
+        if (lower.startsWith("search ") || lower.contains("google ") || lower.contains("search kr") || lower.contains("search kar")) {
+            val q = text.replace(Regex("(?i)(hey\\s+)?jarvis|search|google|karo|krdo|kro|for|on\\s*laptop"), " ").replace(Regex("\\s+"), " ").trim()
+            return RoutedIntent(TargetDevice.Windows, "browser.search", mapOf("query" to q.ifBlank { text }), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
         }
 
         return RoutedIntent(
@@ -112,7 +176,7 @@ object HinglishCommandRouter {
     }
 
     private fun detectLanguage(lower: String): String {
-        val hinglish = listOf("kholo", "kar do", "kitni", "kahan", "mera", "mere", "dono", "batao", "bhejo", "dikhao", "banao")
+        val hinglish = listOf("kholo", "khol", "kar do", "krdo", "kro", "kitni", "kahan", "mera", "mere", "dono", "batao", "bhejo", "dikhao", "banao", "likh")
         if (hinglish.any { lower.contains(it) }) return "Hinglish"
         if (lower.any { it in '\u0900'..'\u097F' }) return "Hindi"
         return "English"

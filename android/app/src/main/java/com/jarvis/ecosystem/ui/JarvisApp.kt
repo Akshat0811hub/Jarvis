@@ -7,7 +7,6 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -66,19 +65,19 @@ fun JarvisApp(
     var commandInput by remember { mutableStateOf("") }
     var transcript by remember {
         mutableStateOf(
-            listOf("JARVIS: Online on ${vault.localIdentity.deviceName}. Root-free private AI ecosystem ready (Hindi / English / Hinglish).")
+            listOf("JARVIS: Online on ${vault.localIdentity.deviceName}. Real AI Agent ready (English / Hindi / Hinglish). Zero fake responses.")
         )
     }
     var activityLogs by remember { mutableStateOf(listOf<ActivityLogItem>()) }
     var pendingConfirmation by remember { mutableStateOf<Pair<CommandRequest, String>?>(null) }
 
-    // Pairing form state
-    var pairLanIp by remember { mutableStateOf(pairedLaptop?.lanEndpoint ?: "192.168.1.") }
+    // Pairing & VPN state
+    var pairLanIp by remember { mutableStateOf(pairedLaptop?.lanEndpoint ?: "192.168.1.22") }
     var pairVpnIp by remember { mutableStateOf(pairedLaptop?.vpnEndpoint ?: "") }
     var pairCode by remember { mutableStateOf("") }
-    var pairStatus by remember { mutableStateOf("Scan QR or enter your laptop's LAN/Tailscale IP and 6-digit one-time pairing code.") }
+    var pairStatus by remember { mutableStateOf("Enter your laptop's LAN/Tailscale IP and 6-digit one-time pairing code.") }
 
-    // Voice enrolment & AI settings state
+    // Voice, AI, File Explorer & Agent Launcher state
     var wakeWord by remember { mutableStateOf("Hey Jarvis") }
     var voiceProfileEnrolled by remember { mutableStateOf(false) }
     var preferLocalAi by remember { mutableStateOf(true) }
@@ -87,16 +86,14 @@ fun JarvisApp(
     var offlineFileIndex by remember { mutableStateOf(vault.loadOfflineFileIndex()) }
     var pendingFileRequests by remember { mutableStateOf(vault.loadPendingFileRequests()) }
     var fileSearchQuery by remember { mutableStateOf("") }
+    var selectedFolderFilter by remember { mutableStateOf("all") }
     var fileTransferStatus by remember { mutableStateOf("") }
+    var chatGptPromptInput by remember { mutableStateOf("") }
+    var webSearchInput by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
-        meshClient.onOfflineFileIndexUpdated = { snap ->
-            offlineFileIndex = snap
-        }
-        meshClient.onConnectionStateChanged = { st ->
-            connectionState = st
-        }
-        // Auto-connect on launch & keep permanently connected across Wi-Fi / 5G Tailscale VPN
+        meshClient.onOfflineFileIndexUpdated = { snap -> offlineFileIndex = snap }
+        meshClient.onConnectionStateChanged = { st -> connectionState = st }
         meshClient.runAutoReconnectLoop { lockdownActive }
     }
 
@@ -139,6 +136,33 @@ fun JarvisApp(
             return
         }
 
+        if (intent.target == TargetDevice.Android && intent.action == "app.open") {
+            val alias = intent.parameters["app"]?.lowercase() ?: ""
+            val pkg = when (alias) {
+                "whatsapp" -> "com.whatsapp"
+                "gmail" -> "com.google.android.gm"
+                "youtube" -> "com.google.android.youtube"
+                "chrome" -> "com.android.chrome"
+                "instagram" -> "com.instagram.android"
+                "maps" -> "com.google.android.apps.maps"
+                "spotify" -> "com.spotify.music"
+                "settings" -> "com.android.settings"
+                else -> null
+            }
+            val launch = pkg?.let { context.packageManager.getLaunchIntentForPackage(it) }
+            val msg = if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { context.startActivity(launch) }
+                "Opened $alias on OnePlus 13."
+            } else {
+                "$alias is not installed on this phone."
+            }
+            transcript = transcript + "JARVIS: $msg"
+            logEvent("app.open", launch != null, msg)
+            onSpeak(msg)
+            return
+        }
+
         scope.launch {
             val req = CommandRequest(UUID.randomUUID().toString(), intent.action, intent.parameters)
             val result = meshClient.sendCommand(req)
@@ -152,14 +176,13 @@ fun JarvisApp(
                     onSpeak(res.message)
                 }
             }.onFailure { err ->
-                val msg = "Laptop unreachable (${err.message}). Connect via LAN or Tailscale VPN."
+                val msg = "Laptop unreachable (${err.message}). Connect via Home Wi-Fi or Tailscale VPN."
                 transcript = transcript + "JARVIS: $msg"
                 logEvent(intent.action, false, msg)
             }
         }
     }
 
-    // Category D Explicit Confirmation Dialog
     pendingConfirmation?.let { (req, token) ->
         AlertDialog(
             onDismissRequest = { pendingConfirmation = null },
@@ -217,6 +240,38 @@ fun JarvisApp(
                     }
                 }
             )
+        },
+        bottomBar = {
+            NavigationBar(containerColor = GraphiteBlack, contentColor = TextPrimary) {
+                val navTabs = listOf(
+                    Triple("Home", JarvisScreen.AssistantHome, currentScreen == JarvisScreen.AssistantHome || currentScreen == JarvisScreen.LiveVoice),
+                    Triple("Control", JarvisScreen.LaptopControl, currentScreen == JarvisScreen.LaptopControl || currentScreen == JarvisScreen.PhoneControl),
+                    Triple("Files", JarvisScreen.FileSharing, currentScreen == JarvisScreen.FileSharing),
+                    Triple("Find My", JarvisScreen.FindMyDevices, currentScreen == JarvisScreen.FindMyDevices || currentScreen == JarvisScreen.LocationMap),
+                    Triple("More", JarvisScreen.ConnectionSettings, currentScreen !in setOf(JarvisScreen.AssistantHome, JarvisScreen.LiveVoice, JarvisScreen.LaptopControl, JarvisScreen.PhoneControl, JarvisScreen.FileSharing, JarvisScreen.FindMyDevices, JarvisScreen.LocationMap))
+                )
+                navTabs.forEach { (label, targetScreen, isSel) ->
+                    NavigationBarItem(
+                        selected = isSel,
+                        onClick = { currentScreen = targetScreen },
+                        icon = {
+                            Box(
+                                modifier = Modifier
+                                    .size(if (isSel) 10.dp else 7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isSel) ElectricCyan else TextSecondary)
+                            )
+                        },
+                        label = { Text(label, fontSize = 11.sp, fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = ElectricCyan,
+                            selectedTextColor = ElectricCyan,
+                            unselectedTextColor = TextSecondary,
+                            indicatorColor = GlassSurface
+                        )
+                    )
+                }
+            }
         }
     ) { padding ->
         Column(
@@ -225,17 +280,16 @@ fun JarvisApp(
                 .padding(padding)
                 .background(Brush.verticalGradient(listOf(MidnightNavy, GraphiteBlack)))
         ) {
-            // 18-Screen Navigation Pill Strip
             LazyRow(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 items(JarvisScreen.entries) { screen ->
                     val selected = screen == currentScreen
                     FilterChip(
                         selected = selected,
                         onClick = { currentScreen = screen },
-                        label = { Text(screen.title, fontSize = 12.sp) },
+                        label = { Text(screen.title, fontSize = 11.sp) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = ElectricCyan,
                             selectedLabelColor = MidnightNavy,
@@ -246,22 +300,21 @@ fun JarvisApp(
                 }
             }
 
-            // Screen Body
             LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(bottom = 28.dp)
+                contentPadding = PaddingValues(bottom = 24.dp)
             ) {
                 when (currentScreen) {
                     JarvisScreen.Welcome -> item {
                         GlassCard("Welcome to Project J.A.R.V.I.S.") {
-                            Text("Private, root-free personal AI operating ecosystem for your OnePlus 13 (Android 16) and Windows laptop.", color = TextSecondary)
-                            Spacer(Modifier.height(12.dp))
+                            Text("Private, root-free personal AI operating ecosystem connecting your OnePlus 13 and Windows laptop.", color = TextSecondary)
+                            Spacer(Modifier.height(10.dp))
                             Text("Device ID: ${vault.localIdentity.deviceId}\nModel: ${vault.localIdentity.deviceName}", color = ElectricCyan, fontSize = 12.sp)
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = { currentScreen = JarvisScreen.DevicePairing }) { Text("Pair Laptop") }
-                                OutlinedButton(onClick = { currentScreen = JarvisScreen.AssistantHome }) { Text("Open Assistant") }
+                                OutlinedButton(onClick = { currentScreen = JarvisScreen.LaptopControl }) { Text("Open Control Hub") }
                             }
                         }
                     }
@@ -283,6 +336,7 @@ fun JarvisApp(
                                         .onSuccess {
                                             pairedLaptop = it
                                             pairStatus = "Paired permanently with ${it.deviceName} (${it.deviceId})!"
+                                            meshClient.resumeAutoConnect()
                                             connectionState = meshClient.connectAndAuthenticate()
                                         }
                                         .onFailure { pairStatus = "Pairing failed: ${it.message}" }
@@ -304,41 +358,155 @@ fun JarvisApp(
                         }
                     }
 
-                    JarvisScreen.AssistantHome, JarvisScreen.LiveVoice -> item {
-                        GlassCard("JARVIS Voice & Command Console") {
-                            AnimatedWaveform()
-                            Spacer(Modifier.height(10.dp))
-                            transcript.takeLast(8).forEach { line ->
-                                Text(line, color = if (line.startsWith("YOU:")) ElectricCyan else TextPrimary, fontSize = 13.sp, modifier = Modifier.padding(vertical = 3.dp))
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            OutlinedTextField(
-                                value = commandInput,
-                                onValueChange = { commandInput = it },
-                                label = { Text("Speak or type (English / Hindi / Hinglish)") },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = {
-                                    val cmd = commandInput
-                                    commandInput = ""
-                                    executeNaturalCommand(cmd)
-                                }) { Text("Send") }
-                                OutlinedButton(onClick = {
-                                    onStartVoiceInput { spoken -> executeNaturalCommand(spoken) }
-                                }) { Text("Speak (Mic)") }
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                val quick = listOf(
-                                    "Jarvis, laptop ki battery kitni hai?",
-                                    "Jarvis, mere laptop par Chrome kholo.",
-                                    "Jarvis, laptop lock kar do.",
-                                    "Jarvis, mera laptop kahan hai?"
+                    JarvisScreen.AssistantHome, JarvisScreen.LiveVoice -> {
+                        item {
+                            GlassCard("JARVIS AI Agent Console") {
+                                AnimatedWaveform()
+                                Spacer(Modifier.height(8.dp))
+                                transcript.takeLast(8).forEach { line ->
+                                    Text(line, color = if (line.startsWith("YOU:")) ElectricCyan else TextPrimary, fontSize = 13.sp, modifier = Modifier.padding(vertical = 3.dp))
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = commandInput,
+                                    onValueChange = { commandInput = it },
+                                    label = { Text("Speak or type (e.g. 'gmail open kro', 'chatgpt open krke ...')") },
+                                    modifier = Modifier.fillMaxWidth()
                                 )
-                                items(quick) { q ->
-                                    AssistChip(onClick = { executeNaturalCommand(q) }, label = { Text(q.removePrefix("Jarvis, "), fontSize = 11.sp) })
+                                Spacer(Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = {
+                                        val cmd = commandInput
+                                        commandInput = ""
+                                        executeNaturalCommand(cmd)
+                                    }, modifier = Modifier.weight(1f)) { Text("Run Command") }
+                                    OutlinedButton(onClick = {
+                                        onStartVoiceInput { spoken -> executeNaturalCommand(spoken) }
+                                    }) { Text("Speak (Mic)") }
+                                }
+                            }
+                        }
+                        item {
+                            GlassCard("Instant Built-In Commands") {
+                                val quickRows = listOf(
+                                    listOf("Open WhatsApp" to "open whatsapp", "Open Gmail" to "open gmail"),
+                                    listOf("Open ChatGPT" to "open chatgpt", "Open YouTube" to "open youtube"),
+                                    listOf("Lock Laptop" to "Jarvis, laptop lock kar do", "Laptop Battery" to "Jarvis, laptop ki battery kitni hai?"),
+                                    listOf("Open Chrome" to "open chrome", "Latest PDF" to "Jarvis, Downloads folder mein latest PDF kholo")
+                                )
+                                quickRows.forEach { row ->
+                                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        row.forEach { (label, cmd) ->
+                                            OutlinedButton(
+                                                onClick = { executeNaturalCommand(cmd) },
+                                                modifier = Modifier.weight(1f)
+                                            ) { Text(label, fontSize = 12.sp, maxLines = 1) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    JarvisScreen.LaptopControl -> {
+                        item {
+                            GlassCard("ChatGPT AI Agent Launcher (On Laptop)") {
+                                Text("Opens ChatGPT on your Windows laptop with your exact prompt pre-filled.", color = TextSecondary, fontSize = 12.sp)
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = chatGptPromptInput,
+                                    onValueChange = { chatGptPromptInput = it },
+                                    label = { Text("What should JARVIS write in ChatGPT?") },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Button(
+                                    onClick = {
+                                        val p = chatGptPromptInput.trim()
+                                        chatGptPromptInput = ""
+                                        executeNaturalCommand(if (p.isBlank()) "open chatgpt" else "chatgpt open krke uske andr $p likh do")
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Open ChatGPT & Write Prompt on Laptop") }
+                            }
+                        }
+
+                        item {
+                            GlassCard("Quick Web Search on Laptop") {
+                                OutlinedTextField(
+                                    value = webSearchInput,
+                                    onValueChange = { webSearchInput = it },
+                                    label = { Text("Search Google on your laptop...") },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Button(
+                                    onClick = {
+                                        if (webSearchInput.isNotBlank()) {
+                                            executeNaturalCommand("search ${webSearchInput.trim()}")
+                                            webSearchInput = ""
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Search on Laptop Browser") }
+                            }
+                        }
+
+                        item {
+                            GlassCard("Built-In Apps & Web Shortcuts (Laptop)") {
+                                val appRows = listOf(
+                                    listOf("WhatsApp" to "open whatsapp", "Gmail" to "open gmail", "ChatGPT" to "open chatgpt"),
+                                    listOf("YouTube" to "open youtube", "Chrome" to "open chrome", "VS Code" to "open vscode"),
+                                    listOf("Notepad" to "open notepad", "Calculator" to "open calculator", "Explorer" to "open explorer"),
+                                    listOf("Spotify" to "open spotify", "GitHub" to "open github", "Drive" to "open drive")
+                                )
+                                appRows.forEach { row ->
+                                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        row.forEach { (label, cmd) ->
+                                            OutlinedButton(
+                                                onClick = { executeNaturalCommand(cmd) },
+                                                modifier = Modifier.weight(1f),
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)
+                                            ) { Text(label, fontSize = 11.sp, maxLines = 1) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            GlassCard("System, Lock, Media & Power Controls") {
+                                val sysRows = listOf(
+                                    listOf("Lock Laptop" to "Jarvis, laptop lock kar do", "Unlock Info" to "laptop unlock krdo"),
+                                    listOf("Battery" to "Jarvis, laptop ki battery kitni hai?", "Storage" to "laptop storage status"),
+                                    listOf("Play / Pause" to "pause music", "Next Track" to "next song"),
+                                    listOf("Vol +" to "volume up", "Vol -" to "volume down"),
+                                    listOf("Mute" to "mute", "Downloads" to "open downloads"),
+                                    listOf("Latest PDF" to "Jarvis, Downloads folder mein latest PDF kholo", "Create Note" to "Jarvis, mere laptop par ek document create karo")
+                                )
+                                sysRows.forEach { row ->
+                                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        row.forEach { (label, cmd) ->
+                                            Button(
+                                                onClick = { executeNaturalCommand(cmd) },
+                                                modifier = Modifier.weight(1f),
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                                            ) { Text(label, fontSize = 12.sp, maxLines = 1) }
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        colors = ButtonDefaults.buttonColors(containerColor = JarvisDanger),
+                                        onClick = { executeNaturalCommand("Jarvis, laptop restart kar do") },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Restart", color = Color.White, fontSize = 12.sp) }
+                                    Button(
+                                        colors = ButtonDefaults.buttonColors(containerColor = JarvisDanger),
+                                        onClick = { executeNaturalCommand("Jarvis, laptop shutdown kar do") },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Shutdown", color = Color.White, fontSize = 12.sp) }
                                 }
                             }
                         }
@@ -461,25 +629,6 @@ fun JarvisApp(
                         }
                     }
 
-                    JarvisScreen.LaptopControl -> item {
-                        GlassCard("Phone → Windows Laptop Remote Control") {
-                            val actions = listOf(
-                                "Open Chrome" to "Jarvis, mere laptop par Chrome kholo.",
-                                "Lock Windows" to "Jarvis, laptop lock kar do.",
-                                "Check Battery" to "Jarvis, laptop ki battery kitni hai?",
-                                "Latest PDF (Downloads)" to "Jarvis, Downloads folder mein latest PDF kholo.",
-                                "Create Note" to "Jarvis, mere laptop par ek document create karo.",
-                                "Shutdown (Confirmed)" to "Jarvis, laptop shutdown kar do."
-                            )
-                            actions.forEach { (label, cmd) ->
-                                Button(
-                                    onClick = { executeNaturalCommand(cmd) },
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                                ) { Text(label) }
-                            }
-                        }
-                    }
-
                     JarvisScreen.PhoneControl -> item {
                         GlassCard("OnePlus 13 Local & Native Controls") {
                             Button(onClick = { PhoneRingController.ringOnce(context) }, modifier = Modifier.fillMaxWidth()) { Text("Test Authorized Ringtone") }
@@ -498,13 +647,13 @@ fun JarvisApp(
 
                     JarvisScreen.FileSharing -> {
                         item {
-                            GlassCard("Offline Laptop File Index (Works Even When Laptop Is OFF)") {
+                            GlassCard("Laptop File Explorer (Works Even When Laptop Is OFF)") {
                                 val snap = offlineFileIndex
                                 Text(
                                     text = if (snap != null) {
                                         "Synced ${snap.files.size} allowlisted files from ${snap.deviceName}\nLast updated: ${snap.capturedAtUtc}\nStatus: ${if (connectionState == ConnectionState.ConnectedLocally || connectionState == ConnectionState.ConnectedRemotely) "Live Auto-Sync Active" else "Offline Cached Mode (Laptop Off/Asleep)"}"
                                     } else {
-                                        "No laptop file index cached yet. Connect to your laptop once to sync allowlisted folders automatically."
+                                        "No laptop file index cached yet. Tap 'Sync Index Now' while connected to browse all allowlisted laptop files."
                                     },
                                     color = TextSecondary,
                                     fontSize = 12.sp
@@ -516,7 +665,18 @@ fun JarvisApp(
                                     label = { Text("Search laptop files (works offline!)") },
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                                Spacer(Modifier.height(10.dp))
+                                Spacer(Modifier.height(8.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    val folders = listOf("all", "documents", "downloads", "desktop", "pictures", "notes")
+                                    items(folders) { folder ->
+                                        FilterChip(
+                                            selected = selectedFolderFilter == folder,
+                                            onClick = { selectedFolderFilter = folder },
+                                            label = { Text(folder.replaceFirstChar { it.uppercase() }, fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(onClick = {
                                         scope.launch {
@@ -585,14 +745,15 @@ fun JarvisApp(
                         }
 
                         val filteredFiles = (offlineFileIndex?.files ?: emptyList()).filter {
-                            fileSearchQuery.isBlank() ||
-                                it.fileName.contains(fileSearchQuery, ignoreCase = true) ||
-                                it.folderAlias.contains(fileSearchQuery, ignoreCase = true)
-                        }.take(30)
+                            (selectedFolderFilter == "all" || it.folderAlias.equals(selectedFolderFilter, ignoreCase = true)) &&
+                                (fileSearchQuery.isBlank() ||
+                                    it.fileName.contains(fileSearchQuery, ignoreCase = true) ||
+                                    it.folderAlias.contains(fileSearchQuery, ignoreCase = true))
+                        }.take(50)
 
                         if (filteredFiles.isNotEmpty()) {
                             item {
-                                GlassCard("Cached Laptop Files (${filteredFiles.size})") {
+                                GlassCard("Laptop Files (${filteredFiles.size})") {
                                     filteredFiles.forEach { f ->
                                         Row(
                                             modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -603,8 +764,16 @@ fun JarvisApp(
                                                 Text(f.fileName, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                                 Text("[${f.folderAlias}] • ${f.sizeBytes / 1024} KB • ${f.lastModifiedUtc.take(19)}", color = TextSecondary, fontSize = 11.sp)
                                             }
+                                            val isOnline = connectionState == ConnectionState.ConnectedLocally || connectionState == ConnectionState.ConnectedRemotely
+                                            if (isOnline) {
+                                                TextButton(onClick = {
+                                                    scope.launch {
+                                                        meshClient.sendCommand(CommandRequest(UUID.randomUUID().toString(), "files.open", mapOf("folder" to f.folderAlias, "file" to f.relativePath)))
+                                                            .onSuccess { fileTransferStatus = it.message }
+                                                    }
+                                                }) { Text("Open", color = SubtleBlue, fontSize = 11.sp) }
+                                            }
                                             TextButton(onClick = {
-                                                val isOnline = connectionState == ConnectionState.ConnectedLocally || connectionState == ConnectionState.ConnectedRemotely
                                                 if (isOnline) {
                                                     scope.launch {
                                                         meshClient.downloadFileFromLaptop(f.folderAlias, f.relativePath)
@@ -629,11 +798,7 @@ fun JarvisApp(
                                                     fileTransferStatus = "Laptop is OFF — queued '${f.fileName}' to auto-fetch when laptop wakes."
                                                 }
                                             }) {
-                                                Text(
-                                                    if (connectionState == ConnectionState.ConnectedLocally || connectionState == ConnectionState.ConnectedRemotely) "Get" else "Queue",
-                                                    color = ElectricCyan,
-                                                    fontSize = 12.sp
-                                                )
+                                                Text(if (isOnline) "Get" else "Queue", color = ElectricCyan, fontSize = 12.sp)
                                             }
                                         }
                                     }
@@ -714,10 +879,11 @@ fun JarvisApp(
                     JarvisScreen.AutomationRoutines -> item {
                         GlassCard("Multi-Action Automation Routines") {
                             Button(onClick = {
-                                executeNaturalCommand("Jarvis, laptop ki battery kitni hai?")
-                                executeNaturalCommand("Jarvis, mere laptop par Chrome kholo.")
+                                executeNaturalCommand("open gmail")
+                                executeNaturalCommand("open whatsapp")
+                                executeNaturalCommand("open chatgpt")
                             }, modifier = Modifier.fillMaxWidth()) {
-                                Text("Run 'Morning Work Mode' (Battery Check + Open Chrome)")
+                                Text("Run 'Work Mode' (Gmail + WhatsApp + ChatGPT)")
                             }
                             Spacer(Modifier.height(8.dp))
                             Button(onClick = {

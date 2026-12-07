@@ -88,7 +88,11 @@ public sealed class LocalAiEngine
             return new RoutedIntent(target, "system.battery", new(), PermissionCategory.CategoryA_Basic, false, text, lang);
         }
 
-        // 5. Lock device
+        // 5. Unlock / Lock device
+        if (lower.Contains("unlock"))
+        {
+            return new RoutedIntent(target, "device.unlock", new(), PermissionCategory.CategoryB_DeviceOperations, false, text, lang);
+        }
         if (lower.Contains("lock"))
         {
             return new RoutedIntent(target, "device.lock", new(), PermissionCategory.CategoryB_DeviceOperations, false, text, lang);
@@ -153,18 +157,33 @@ public sealed class LocalAiEngine
                 false, text, lang);
         }
 
-        // 12. Open allowlisted apps (Windows + Android phone apps)
+        // 11.5. ChatGPT with prompt ("chatgpt open krke uske andr ... likh do")
+        if (lower.Contains("chatgpt") || lower.Contains("chat gpt"))
+        {
+            string extracted = Regex.Replace(
+                text,
+                @"(?i)(hey\s+)?jarvis|chat\s*gpt|open\s*(kar|kr|kro|karke|krke|karo)?|kholo|khol\s*ke|uske\s*(andar|andr|mein|me)|likh\s*(do|de|dena)?|type\s*(kar|kr|kro)?|pucho|ask|on\s*(my\s*)?laptop",
+                " ").Trim();
+            extracted = Regex.Replace(extracted, @"\s+", " ").Trim(',', '.', ':');
+            return new RoutedIntent(
+                TargetDevice.Windows,
+                "browser.chatgpt",
+                new() { ["prompt"] = extracted },
+                PermissionCategory.CategoryB_DeviceOperations,
+                false, text, lang);
+        }
+
+        // 12. Open allowlisted apps (Windows + Web + Android phone apps)
         string[] appNames =
         [
-            "chrome", "edge", "notepad", "calculator", "explorer", "vscode", "spotify", "settings",
-            "whatsapp", "youtube", "instagram", "maps", "gmail", "telegram", "camera", "messages"
+            "chrome", "edge", "notepad", "calculator", "explorer", "vscode", "spotify", "settings", "taskmanager",
+            "whatsapp", "gmail", "youtube", "github", "drive", "instagram", "maps", "linkedin", "telegram", "camera", "messages"
         ];
         foreach (string app in appNames)
         {
-            if (lower.Contains(app) && (lower.Contains("open") || lower.Contains("kholo") || lower.Contains("start") || lower.Contains("launch") || lower.Contains("chala")))
+            if (lower.Contains(app) && (lower.Contains("open") || lower.Contains("khol") || lower.Contains("start") || lower.Contains("launch") || lower.Contains("chala")))
             {
-                bool phoneOnlyApp = app is "whatsapp" or "instagram" or "telegram" or "messages" or "camera";
-                TargetDevice appTarget = (mentionsPhone || phoneOnlyApp) && !mentionsLaptop
+                TargetDevice appTarget = mentionsPhone && !mentionsLaptop
                     ? TargetDevice.Android
                     : TargetDevice.Windows;
                 return new RoutedIntent(
@@ -260,7 +279,7 @@ public sealed class LocalAiEngine
             var payload = new
             {
                 model = ActiveLocalModel,
-                prompt = $"You are JARVIS, a private, concise, helpful personal AI assistant supporting English, Hindi, and Hinglish. Never claim to execute shell commands.\nUser: {prompt}\nJARVIS:",
+                prompt = $"You are JARVIS, a private, honest, concise personal AI assistant supporting English, Hindi, and Hinglish. CRITICAL RULE: You are in chat-only mode right now — NEVER lie or pretend that you opened an app, unlocked a device, or ran a system action. If the user asked for a device action that was not executed, honestly tell them which exact JARVIS command to use.\nUser: {prompt}\nJARVIS:",
                 stream = false
             };
 

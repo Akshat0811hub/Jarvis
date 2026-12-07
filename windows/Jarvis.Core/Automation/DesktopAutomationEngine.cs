@@ -33,7 +33,16 @@ public sealed class DesktopAutomationEngine
             ["vscode"] = ("Code", "code"),
             ["spotify"] = ("Spotify", "spotify:"),
             ["settings"] = ("SystemSettings", "ms-settings:"),
-            ["taskmanager"] = ("Taskmgr", "taskmgr.exe")
+            ["taskmanager"] = ("Taskmgr", "taskmgr.exe"),
+            ["whatsapp"] = ("chrome", "https://web.whatsapp.com"),
+            ["gmail"] = ("chrome", "https://mail.google.com"),
+            ["chatgpt"] = ("chrome", "https://chatgpt.com"),
+            ["youtube"] = ("chrome", "https://www.youtube.com"),
+            ["github"] = ("chrome", "https://github.com"),
+            ["drive"] = ("chrome", "https://drive.google.com"),
+            ["maps"] = ("chrome", "https://maps.google.com"),
+            ["instagram"] = ("chrome", "https://www.instagram.com"),
+            ["linkedin"] = ("chrome", "https://www.linkedin.com")
         };
 
     [DllImport("user32.dll")]
@@ -158,11 +167,13 @@ public sealed class DesktopAutomationEngine
                 "app.close" => HandleAppClose(request),
                 "app.switch" => HandleAppSwitch(request),
                 "device.lock" => HandleLockWindows(request),
+                "device.unlock" => new CommandResponse(request.CommandId, false, "Windows security does not permit remotely unlocking a locked screen. Unlock with your PIN or Windows Hello, and JARVIS will execute your commands immediately."),
                 "device.ring" => HandleRingLaptop(request),
                 "media.control" => HandleMediaControl(request),
                 "media.volume" => HandleVolumeControl(request),
                 "browser.open_url" => HandleOpenUrl(request),
                 "browser.search" => HandleWebSearch(request),
+                "browser.chatgpt" => HandleChatGptPrompt(request),
                 "files.list" => HandleListFiles(request),
                 "files.search" => HandleSearchFiles(request),
                 "files.read" => HandleReadFile(request),
@@ -378,9 +389,22 @@ public sealed class DesktopAutomationEngine
         if (string.IsNullOrWhiteSpace(query))
             return new CommandResponse(req.CommandId, false, "Search query cannot be empty.");
 
-        string url = $"https://duckduckgo.com/?q={Uri.EscapeDataString(query)}";
+        string url = $"https://www.google.com/search?q={Uri.EscapeDataString(query)}";
         Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
-        return new CommandResponse(req.CommandId, true, $"Searching the web for '{query}'.");
+        return new CommandResponse(req.CommandId, true, $"Opened web search for '{query}' on Windows.");
+    }
+
+    private CommandResponse HandleChatGptPrompt(CommandRequest req)
+    {
+        string prompt = req.Parameters.GetValueOrDefault("prompt", "").Trim();
+        string url = string.IsNullOrWhiteSpace(prompt)
+            ? "https://chatgpt.com/"
+            : $"https://chatgpt.com/?q={Uri.EscapeDataString(prompt)}";
+        Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+        string msg = string.IsNullOrWhiteSpace(prompt)
+            ? "Opened ChatGPT in your laptop browser."
+            : $"Opened ChatGPT on laptop with prompt: \"{prompt}\".";
+        return new CommandResponse(req.CommandId, true, msg);
     }
 
     private CommandResponse HandleListFiles(CommandRequest req)
