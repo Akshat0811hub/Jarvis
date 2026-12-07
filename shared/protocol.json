@@ -73,6 +73,7 @@
     { "id": "files.open", "target": "windows", "category": "C", "description": "Open an allowlisted file or folder in its default viewer" },
     { "id": "screen.capture", "target": "windows", "category": "C", "requiresExplicitGrant": true, "description": "Capture a screenshot with explicit user permission" },
     { "id": "ai.chat", "target": "windows", "category": "A", "description": "Process a natural-language prompt via local-first Ollama AI" },
+    { "id": "ai.vision", "target": "windows", "category": "A", "description": "Analyze an image privately via local-first Ollama multimodal vision model" },
     { "id": "workflow.execute", "target": "both", "category": "B", "description": "Execute a named user-approved multi-step automation workflow" },
     { "id": "power.logout", "target": "windows", "category": "D", "requiresConfirmation": true, "description": "Log out Windows user session (requires explicit confirmation)" },
     { "id": "power.restart", "target": "windows", "category": "D", "requiresConfirmation": true, "description": "Restart Windows laptop (requires explicit confirmation)" },

@@ -149,9 +149,11 @@
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <TextBox x:Name="TxtCommandInput" Background="#0B1016" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}" Padding="12,9" FontSize="13" CaretBrush="{StaticResource AccentTealBrush}" KeyDown="TxtCommandInput_KeyDown"/>
-                                    <Button Grid.Column="1" Content="Run Command" Style="{StaticResource PrimaryButton}" Margin="10,0,0,0" Click="BtnExecuteCommand_Click"/>
+                                    <Button Grid.Column="1" Content="Ask Photo" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" ToolTip="Pick a photo and ask JARVIS what is in it (100% local Ollama Vision)" Click="BtnAskPhoto_Click"/>
+                                    <Button Grid.Column="2" Content="Run Command" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" Click="BtnExecuteCommand_Click"/>
                                 </Grid>
                             </StackPanel>
                         </Border>

@@ -133,6 +133,7 @@ public sealed class JarvisMeshServer : IDisposable
         builder.WebHost.ConfigureKestrel(options =>
         {
             options.ListenAnyIP(Port);
+            options.Limits.MaxRequestBodySize = 15 * 1024 * 1024; // 15 MB for encrypted file/photo payloads
         });
 
         var app = builder.Build();
@@ -415,6 +416,23 @@ public sealed class JarvisMeshServer : IDisposable
                     string prompt = cmdReq.Parameters.GetValueOrDefault("prompt", "");
                     string reply = await _aiEngine.GenerateLocalResponseAsync(prompt);
                     cmdRes = new CommandResponse(cmdReq.CommandId, true, reply, Category: PermissionCategory.CategoryA_Basic);
+                }
+                else if (cmdReq.Action.Equals("ai.vision", StringComparison.OrdinalIgnoreCase))
+                {
+                    var acl = _accessControl.AuthorizeCommand(cmdReq, isRemoteRequest: true);
+                    if (!acl.Allowed)
+                    {
+                        _database.LogActivity(peer.DeviceName, cmdReq.Action, PermissionCategory.CategoryA_Basic, false, acl.Reason);
+                        cmdRes = new CommandResponse(cmdReq.CommandId, false, acl.Reason, Category: PermissionCategory.CategoryA_Basic);
+                    }
+                    else
+                    {
+                        string prompt = cmdReq.Parameters.GetValueOrDefault("prompt", "Describe what is in this image.");
+                        string imageBase64 = cmdReq.Parameters.GetValueOrDefault("imageBase64", "");
+                        string reply = await _aiEngine.AnalyzeImageAsync(prompt, imageBase64);
+                        _database.LogActivity(peer.DeviceName, cmdReq.Action, PermissionCategory.CategoryA_Basic, true, $"Vision Q&A: {prompt}");
+                        cmdRes = new CommandResponse(cmdReq.CommandId, true, reply, Category: PermissionCategory.CategoryA_Basic);
+                    }
                 }
                 else
                 {

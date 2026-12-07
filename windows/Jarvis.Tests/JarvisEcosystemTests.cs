@@ -327,4 +327,26 @@ public sealed class JarvisEcosystemTests : IDisposable
         Assert.NotNull(artifact);
         Assert.Equal("JARVIS-Android-1.6.0-signed.apk", artifact!.Name);
     }
+
+    [Fact]
+    public async Task AiVision_IsRegisteredInCategoryA_AndRejectsEmptyImage()
+    {
+        var acl = new AccessControlEngine(_secretStore, _ => true);
+        var decision = acl.AuthorizeCommand(new CommandRequest("v1", "ai.vision", new() { ["prompt"] = "What is this?" }), isRemoteRequest: true);
+        Assert.True(decision.Allowed);
+        Assert.False(decision.RequiresConfirmation);
+
+        // Disabling Category A must deny ai.vision
+        acl.SetCategoryEnabled(PermissionCategory.CategoryA_Basic, false);
+        Assert.False(acl.AuthorizeCommand(new CommandRequest("v1b", "ai.vision", new()), isRemoteRequest: true).Allowed);
+        acl.SetCategoryEnabled(PermissionCategory.CategoryA_Basic, true);
+
+        // Must be blocked under Emergency Lockdown
+        acl.TriggerEmergencyLockdown("Vision lockdown test");
+        Assert.False(acl.AuthorizeCommand(new CommandRequest("v2", "ai.vision", new()), isRemoteRequest: true).Allowed);
+
+        var ai = new LocalAiEngine();
+        string emptyResp = await ai.AnalyzeImageAsync("What is this?", "");
+        Assert.Contains("No image data", emptyResp, StringComparison.OrdinalIgnoreCase);
+    }
 }

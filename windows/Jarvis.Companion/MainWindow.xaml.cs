@@ -39,6 +39,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _pulseTimer;
     private double _pulsePos;
     private bool _lostDeviceMode;
+    private bool _trayHintShown;
 
     public MainWindow()
     {
@@ -77,9 +78,9 @@ public partial class MainWindow : Window
             port: 8443);
 
         _meshServer.OnPairingApprovalRequested = HandlePairingApprovalAsync;
-        _meshServer.OnConnectionStateChanged += (state, note) => Dispatcher.Invoke(() => UpdateConnectionVisuals(state, note));
-        _meshServer.OnPeerLocationUpdated += loc => Dispatcher.Invoke(() => UpdatePhoneLocationCard(loc));
-        _meshServer.OnPeerCommandResponse += (deviceName, resp) => Dispatcher.Invoke(() =>
+        _meshServer.OnConnectionStateChanged += (state, note) => Dispatcher.BeginInvoke(() => UpdateConnectionVisuals(state, note));
+        _meshServer.OnPeerLocationUpdated += loc => Dispatcher.BeginInvoke(() => UpdatePhoneLocationCard(loc));
+        _meshServer.OnPeerCommandResponse += (deviceName, resp) => Dispatcher.BeginInvoke(() =>
         {
             string tag = resp.Success ? "CONFIRMED BY PHONE" : "PHONE ERROR";
             CommandDeliveryStatus.Text = tag;
@@ -88,7 +89,7 @@ public partial class MainWindow : Window
             _aiEngine.SpeakAsync(resp.Message);
             RefreshHistory();
         });
-        _accessControl.OnLockdownTriggered += reason => Dispatcher.Invoke(() =>
+        _accessControl.OnLockdownTriggered += reason => Dispatcher.BeginInvoke(() =>
         {
             ApplyLockdownUi();
             AppendTranscript("SECURITY", $"[CONFIRMED] Emergency Lockdown persisted & active: {reason}");
@@ -299,6 +300,55 @@ public partial class MainWindow : Window
     {
         e.Cancel = true;
         Hide();
+        if (!_trayHintShown && _trayIcon is not null)
+        {
+            _trayHintShown = true;
+            _trayIcon.ShowBalloonTip(
+                3000,
+                "J.A.R.V.I.S. is still running",
+                "JARVIS moved to the System Tray so your phone stays connected. Double-click the shield icon or Desktop shortcut to reopen.",
+                Forms.ToolTipIcon.Info);
+        }
+    }
+
+    private async void BtnAskPhoto_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Select a photo for JARVIS Local Vision Q&A",
+            Filter = "Images (*.jpg;*.jpeg;*.png;*.webp;*.bmp)|*.jpg;*.jpeg;*.png;*.webp;*.bmp"
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        string question = TxtCommandInput.Text.Trim();
+        if (string.IsNullOrWhiteSpace(question))
+            question = "Explain clearly what is in this photo.";
+        TxtCommandInput.Clear();
+
+        string fileName = System.IO.Path.GetFileName(dlg.FileName);
+        AppendTranscript("YOU (PHOTO)", $"[{fileName}] {question}");
+        CommandDeliveryStatus.Text = "ANALYZING PHOTO LOCALLY...";
+
+        try
+        {
+            byte[] imgBytes = await File.ReadAllBytesAsync(dlg.FileName);
+            if (imgBytes.Length > 10 * 1024 * 1024)
+            {
+                AppendTranscript("JARVIS", "Image is larger than 10 MB. Please choose a smaller image.");
+                CommandDeliveryStatus.Text = "TOO LARGE";
+                return;
+            }
+            string b64 = Convert.ToBase64String(imgBytes);
+            string answer = await _aiEngine.AnalyzeImageAsync(question, b64);
+            AppendTranscript("JARVIS (VISION)", answer);
+            CommandDeliveryStatus.Text = "VISION COMPLETE";
+            _aiEngine.SpeakAsync(answer);
+        }
+        catch (Exception ex)
+        {
+            AppendTranscript("JARVIS", $"Could not analyze photo: {ex.Message}");
+            CommandDeliveryStatus.Text = "ERROR";
+        }
     }
 
     private void ShutdownCompletely()

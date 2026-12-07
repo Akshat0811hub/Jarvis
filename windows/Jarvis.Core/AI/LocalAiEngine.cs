@@ -13,11 +13,12 @@ namespace Jarvis.Core.AI;
 /// </summary>
 public sealed class LocalAiEngine
 {
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(45) };
+    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(120) };
     private readonly SpeechSynthesizer _tts = new();
 
     public string OllamaEndpoint { get; set; } = "http://127.0.0.1:11434";
     public string ActiveLocalModel { get; set; } = "llama3.2:3b";
+    public string ActiveVisionModel { get; set; } = "moondream";
     public bool CloudAiEnabled { get; set; } = false;
     public bool SpeakResponses { get; set; } = true;
 
@@ -340,6 +341,83 @@ public sealed class LocalAiEngine
 
         return $"Local Ollama runtime is not currently running on {OllamaEndpoint} (recommended model: {ActiveLocalModel}). " +
                "Install/start Ollama to enable full offline LLM chat; all JARVIS device control, location, and security commands continue working locally.";
+    }
+
+    /// <summary>
+    /// Analyzes an image locally using an installed Ollama multimodal vision model (e.g., moondream, llava, llama3.2-vision).
+    /// Zero cloud upload — image bytes stay strictly on the user's own laptop.
+    /// </summary>
+    public async Task<string> AnalyzeImageAsync(string prompt, string imageBase64, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(imageBase64))
+            return "No image data was provided for analysis.";
+
+        // Strip optional data URI prefix (e.g., "data:image/jpeg;base64,")
+        string cleanBase64 = imageBase64.Contains(',')
+            ? imageBase64[(imageBase64.IndexOf(',') + 1)..].Trim()
+            : imageBase64.Trim();
+
+        string question = string.IsNullOrWhiteSpace(prompt)
+            ? "Describe what is in this image clearly and concisely."
+            : prompt.Trim();
+
+        try
+        {
+            var installed = await ListLocalOllamaModelsAsync(ct);
+            if (installed.Count == 0)
+            {
+                return $"Local Ollama runtime is not reachable on {OllamaEndpoint}. Start Ollama and pull a vision model (ollama pull {ActiveVisionModel}) to analyze photos privately.";
+            }
+
+            string? visionModel = installed.FirstOrDefault(m => m.StartsWith(ActiveVisionModel, StringComparison.OrdinalIgnoreCase))
+                ?? installed.FirstOrDefault(m =>
+                    m.Contains("vision", StringComparison.OrdinalIgnoreCase) ||
+                    m.Contains("llava", StringComparison.OrdinalIgnoreCase) ||
+                    m.Contains("moondream", StringComparison.OrdinalIgnoreCase) ||
+                    m.Contains("minicpm-v", StringComparison.OrdinalIgnoreCase) ||
+                    m.Contains("bakllava", StringComparison.OrdinalIgnoreCase));
+
+            if (visionModel is null)
+            {
+                return $"No local vision model is installed in Ollama yet (installed: {string.Join(", ", installed)}). " +
+                       $"Run 'ollama pull {ActiveVisionModel}' on your laptop to enable private offline photo analysis.";
+            }
+
+            var payload = new
+            {
+                model = visionModel,
+                prompt = $"You are JARVIS, a private, honest visual assistant. Answer the user's question accurately based ONLY on what is visibly present in this image. If something is unclear, say so honestly.\nUser question: {question}",
+                images = new[] { cleanBase64 },
+                stream = false
+            };
+
+            using var res = await _http.PostAsJsonAsync($"{OllamaEndpoint.TrimEnd('/')}/api/generate", payload, ct);
+            if (res.IsSuccessStatusCode)
+            {
+                using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
+                if (doc.RootElement.TryGetProperty("response", out var respProp))
+                {
+                    string answer = respProp.GetString()?.Trim() ?? "";
+                    if (!string.IsNullOrWhiteSpace(answer))
+                        return $"[{visionModel}] {answer}";
+                }
+            }
+            else
+            {
+                string err = await res.Content.ReadAsStringAsync(ct);
+                return $"Local vision model '{visionModel}' returned HTTP {(int)res.StatusCode}: {err}";
+            }
+        }
+        catch (TaskCanceledException)
+        {
+            return "Local vision analysis timed out while waiting for Ollama. Try a smaller image or try again once the model is loaded in RAM.";
+        }
+        catch (Exception ex)
+        {
+            return $"Local vision analysis failed: {ex.Message}";
+        }
+
+        return "Local vision model did not return a description.";
     }
 
     public void SpeakAsync(string text)

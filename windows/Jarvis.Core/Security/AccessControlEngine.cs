@@ -36,6 +36,7 @@ public sealed class AccessControlEngine
         ["system.network"] = PermissionCategory.CategoryA_Basic,
         ["system.hardware"] = PermissionCategory.CategoryA_Basic,
         ["ai.chat"] = PermissionCategory.CategoryA_Basic,
+        ["ai.vision"] = PermissionCategory.CategoryA_Basic,
 
         // Category B: Device Operations
         ["app.open"] = PermissionCategory.CategoryB_DeviceOperations,

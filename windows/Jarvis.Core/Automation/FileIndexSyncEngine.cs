@@ -49,6 +49,7 @@ public sealed class FileIndexSyncEngine : IDisposable
                 watcher.Changed += OnFsChanged;
                 watcher.Deleted += OnFsChanged;
                 watcher.Renamed += OnFsChanged;
+                watcher.Error += OnWatcherError;
                 _watchers.Add(watcher);
             }
             catch
@@ -73,6 +74,20 @@ public sealed class FileIndexSyncEngine : IDisposable
         LatestSnapshot = snap;
         OnIndexUpdated?.Invoke(snap);
         return snap;
+    }
+
+    private void OnWatcherError(object sender, ErrorEventArgs e)
+    {
+        // Recover gracefully from FileSystemWatcher buffer overflow or transient folder errors
+        try
+        {
+            if (sender is FileSystemWatcher w)
+            {
+                w.EnableRaisingEvents = false;
+                w.EnableRaisingEvents = true;
+            }
+        }
+        catch { }
     }
 
     private void OnFsChanged(object sender, FileSystemEventArgs e)

@@ -2,9 +2,13 @@ package com.jarvis.ecosystem.ui
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -46,11 +50,15 @@ import com.jarvis.ecosystem.service.JarvisNotificationListener
 import com.jarvis.ecosystem.service.PhoneAssistantActions
 import com.jarvis.ecosystem.service.PhoneRingController
 import com.jarvis.ecosystem.ui.theme.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.Duration
 import java.time.Instant
+import java.util.Base64
 import java.util.UUID
 
 private enum class MainTab(val label: String) {
@@ -146,6 +154,76 @@ fun JarvisApp(
         runCatching {
             Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
         }.getOrDefault(true)
+    }
+
+    fun analyzeBitmapWithVision(bitmap: Bitmap, sourceLabel: String) {
+        if (lockdownActive) {
+            transcript = transcript + "SECURITY: Remote vision is blocked while Emergency Lockdown is active."
+            return
+        }
+        val question = commandInput.trim().ifBlank { "Explain clearly what is in this photo." }
+        commandInput = ""
+        transcript = transcript + "YOU: [$sourceLabel] $question"
+        commandStatusLabel = "ANALYZING PHOTO LOCALLY..."
+
+        scope.launch {
+            val b64 = withContext(Dispatchers.IO) {
+                val maxDim = 1024
+                val scale = minOf(1f, maxDim.toFloat() / maxOf(bitmap.width, bitmap.height).coerceAtLeast(1))
+                val scaled = if (scale < 1f) {
+                    Bitmap.createScaledBitmap(
+                        bitmap,
+                        (bitmap.width * scale).toInt().coerceAtLeast(1),
+                        (bitmap.height * scale).toInt().coerceAtLeast(1),
+                        true
+                    )
+                } else bitmap
+                val out = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, 75, out)
+                Base64.getEncoder().encodeToString(out.toByteArray())
+            }
+
+            val req = CommandRequest(
+                commandId = UUID.randomUUID().toString(),
+                action = "ai.vision",
+                parameters = mapOf("prompt" to question, "imageBase64" to b64)
+            )
+            meshClient.sendCommand(req)
+                .onSuccess { resp ->
+                    val statusTag = if (resp.success) "VISION COMPLETE" else "VISION ERROR"
+                    commandStatusLabel = statusTag
+                    transcript = transcript + "JARVIS: ${resp.message}"
+                    activityLogs = (listOf(ActivityLogItem(Instant.now().toString().take(19), "Laptop", "ai.vision", resp.success, question)) + activityLogs).take(100)
+                    if (speakResponses && resp.success) onSpeak(resp.message)
+                }
+                .onFailure { err ->
+                    commandStatusLabel = "FAILED"
+                    transcript = transcript + "JARVIS: [VISION FAILED] ${err.message}"
+                }
+        }
+    }
+
+    val galleryPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val bmp = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                    }.getOrNull()
+                }
+                if (bmp != null) {
+                    analyzeBitmapWithVision(bmp, "Gallery Photo")
+                } else {
+                    transcript = transcript + "JARVIS: Could not read the selected image."
+                }
+            }
+        }
+    }
+
+    val cameraCaptureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp ->
+        if (bmp != null) {
+            analyzeBitmapWithVision(bmp, "Camera Photo")
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -1130,7 +1208,7 @@ fun JarvisApp(
                                 OutlinedTextField(
                                     value = commandInput,
                                     onValueChange = { commandInput = it },
-                                    label = { Text("Command (English / Hindi / Hinglish)") },
+                                    label = { Text("Ask anything or type a photo question...") },
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Spacer(Modifier.height(8.dp))
@@ -1152,6 +1230,15 @@ fun JarvisApp(
                                                 }
                                         }
                                     }) { Text("Mic") }
+                                    OutlinedButton(onClick = {
+                                        galleryPickerLauncher.launch("image/*")
+                                    }) { Text("Photo") }
+                                    OutlinedButton(onClick = {
+                                        onRequestCameraPermission { granted ->
+                                            if (granted) cameraCaptureLauncher.launch(null)
+                                            else transcript = transcript + "JARVIS: Camera permission is needed to snap a photo."
+                                        }
+                                    }) { Text("Cam") }
                                 }
                             }
                         }
