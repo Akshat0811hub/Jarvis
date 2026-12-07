@@ -11,14 +11,17 @@ using Jarvis.Core.Models;
 using Jarvis.Core.Security;
 using Jarvis.Core.Storage;
 using Jarvis.Core.SystemIntel;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 
 namespace Jarvis.Core.Networking;
 
 /// <summary>
-/// Encrypted cross-device mesh server running over private LAN or WireGuard/Tailscale VPN.
-/// Handles mutual pairing (QR + 6-digit OTP + owner approval), ECDH+AES-256-GCM session handshake,
-/// encrypted command dispatch, two-way live location sync, and SHA-256 verified file transfers.
-/// Never accepts unauthenticated commands.
+/// Encrypted cross-device mesh server powered by Kestrel (works on LAN + Tailscale/WireGuard
+/// as a standard Windows user with ZERO admin/URLACL requirements).
+/// Enforces private IP boundary (RFC1918 + Tailscale CGNAT 100.64.0.0/10) — never allows public internet.
 /// </summary>
 public sealed class JarvisMeshServer : IDisposable
 {
@@ -30,7 +33,7 @@ public sealed class JarvisMeshServer : IDisposable
     private readonly LocalAiEngine _aiEngine;
     private readonly FileIndexSyncEngine _fileIndexEngine;
 
-    private HttpListener? _listener;
+    private WebApplication? _webApp;
     private UdpClient? _udpBeacon;
     private CancellationTokenSource? _cts;
 
@@ -98,36 +101,74 @@ public sealed class JarvisMeshServer : IDisposable
 
     public void Start()
     {
-        if (_listener is not null) return;
+        if (_webApp is not null) return;
         _cts = new CancellationTokenSource();
 
-        _listener = new HttpListener();
-        // Bind only to localhost and detected private LAN / VPN endpoints when possible; fallback to +:port
-        try
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
-            _listener.Prefixes.Add($"http://+:{Port}/");
-            _listener.Start();
-        }
-        catch
+            ContentRootPath = AppContext.BaseDirectory
+        });
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options =>
+        {
+            options.ListenAnyIP(Port);
+        });
+
+        var app = builder.Build();
+        app.UseWebSockets();
+
+        // Enforce private LAN / Tailscale / WireGuard IP boundary on every request
+        app.Use(async (ctx, next) =>
+        {
+            var remoteIp = ctx.Connection.RemoteIpAddress ?? IPAddress.Loopback;
+            if (!IsPrivateOrMeshAddress(remoteIp))
+            {
+                ctx.Response.StatusCode = 403;
+                await WriteJsonAsync(ctx.Response, new { error = "Public internet connections are strictly forbidden. Use Tailscale or WireGuard." });
+                return;
+            }
+            await next();
+        });
+
+        app.MapGet("/api/v1/health", async ctx =>
+        {
+            await WriteJsonAsync(ctx.Response, new
+            {
+                status = "ok",
+                deviceId = _identity.LocalIdentity.DeviceId,
+                deviceName = _identity.LocalIdentity.DeviceName,
+                platform = "Windows",
+                lockdown = _accessControl.IsLockdownActive
+            });
+        });
+
+        app.MapPost("/api/v1/pair/request", HandlePairingRequestAsync);
+        app.MapPost("/api/v1/session/handshake", HandleSessionHandshakeAsync);
+        app.MapPost("/api/v1/envelope", HandleEncryptedEnvelopeAsync);
+        app.Map("/ws/v1/mesh", async ctx => await HandleWebSocketAsync(ctx, _cts.Token));
+
+        _webApp = app;
+        _fileIndexEngine.StartWatching();
+        OnServerLog?.Invoke($"JARVIS Mesh Server (Kestrel) listening on 0.0.0.0:{Port} (Private LAN & WireGuard/Tailscale only).");
+
+        _ = Task.Run(async () =>
         {
             try
             {
-                _listener = new HttpListener();
-                _listener.Prefixes.Add($"http://localhost:{Port}/");
-                _listener.Start();
-                OnServerLog?.Invoke($"Bound to localhost:{Port} (standard user mode). Run netsh http add urlacl url=http://+:{Port}/ user=Everyone once as admin for direct LAN binding.");
+                await app.RunAsync();
             }
             catch (Exception ex)
             {
-                OnServerLog?.Invoke($"Mesh server listener failed to start: {ex.Message}");
-                _listener = null;
-                return;
+                OnServerLog?.Invoke($"Mesh server error: {ex.Message}");
+                try
+                {
+                    string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ProjectJARVIS");
+                    Directory.CreateDirectory(dir);
+                    File.AppendAllText(Path.Combine(dir, "mesh.log"), $"[{DateTimeOffset.Now:O}] {ex}\n");
+                }
+                catch { }
             }
-        }
-
-        OnServerLog?.Invoke($"JARVIS Mesh Server listening on port {Port} (Private LAN & WireGuard/Tailscale only).");
-        _fileIndexEngine.StartWatching();
-        _ = Task.Run(() => AcceptLoopAsync(_cts.Token));
+        });
         _ = Task.Run(() => RunLanDiscoveryBeaconAsync(_cts.Token));
     }
 
@@ -135,96 +176,15 @@ public sealed class JarvisMeshServer : IDisposable
     {
         _fileIndexEngine.StopWatching();
         _cts?.Cancel();
-        try { _listener?.Stop(); } catch { }
+        try { _webApp?.StopAsync().GetAwaiter().GetResult(); } catch { }
         try { _udpBeacon?.Close(); } catch { }
-        _listener = null;
+        _webApp = null;
         UpdatePeerState(ConnectionState.Offline, "Server stopped");
     }
 
-    private async Task AcceptLoopAsync(CancellationToken ct)
+    private async Task HandlePairingRequestAsync(HttpContext ctx)
     {
-        while (!ct.IsCancellationRequested && _listener is not null && _listener.IsListening)
-        {
-            try
-            {
-                var ctx = await _listener.GetContextAsync();
-                _ = Task.Run(() => HandleHttpContextAsync(ctx, ct), ct);
-            }
-            catch (HttpListenerException) { break; }
-            catch (ObjectDisposedException) { break; }
-            catch (Exception ex) { OnServerLog?.Invoke($"Accept error: {ex.Message}"); }
-        }
-    }
-
-    private async Task HandleHttpContextAsync(HttpListenerContext ctx, CancellationToken ct)
-    {
-        try
-        {
-            // Enforce private IP boundary (RFC1918, Loopback, Tailscale CGNAT 100.64.0.0/10)
-            IPAddress remoteIp = ctx.Request.RemoteEndPoint.Address;
-            if (!IsPrivateOrMeshAddress(remoteIp))
-            {
-                ctx.Response.StatusCode = 403;
-                await WriteJsonAsync(ctx.Response, new { error = "Public internet connections are strictly forbidden. Use Tailscale or WireGuard." });
-                return;
-            }
-
-            string path = ctx.Request.Url?.AbsolutePath?.ToLowerInvariant() ?? "/";
-
-            if (path == "/api/v1/health")
-            {
-                await WriteJsonAsync(ctx.Response, new
-                {
-                    status = "ok",
-                    deviceId = _identity.LocalIdentity.DeviceId,
-                    deviceName = _identity.LocalIdentity.DeviceName,
-                    platform = "Windows",
-                    lockdown = _accessControl.IsLockdownActive
-                });
-                return;
-            }
-
-            if (path == "/api/v1/pair/request" && ctx.Request.HttpMethod == "POST")
-            {
-                await HandlePairingRequestAsync(ctx);
-                return;
-            }
-
-            if (path == "/api/v1/session/handshake" && ctx.Request.HttpMethod == "POST")
-            {
-                await HandleSessionHandshakeAsync(ctx, remoteIp);
-                return;
-            }
-
-            if (path == "/api/v1/envelope" && ctx.Request.HttpMethod == "POST")
-            {
-                await HandleEncryptedEnvelopeAsync(ctx, remoteIp);
-                return;
-            }
-
-            if (path == "/ws/v1/mesh" && ctx.Request.IsWebSocketRequest)
-            {
-                await HandleWebSocketAsync(ctx, remoteIp, ct);
-                return;
-            }
-
-            ctx.Response.StatusCode = 404;
-            await WriteJsonAsync(ctx.Response, new { error = "Not found" });
-        }
-        catch (Exception ex)
-        {
-            try
-            {
-                ctx.Response.StatusCode = 500;
-                await WriteJsonAsync(ctx.Response, new { error = ex.Message });
-            }
-            catch { }
-        }
-    }
-
-    private async Task HandlePairingRequestAsync(HttpListenerContext ctx)
-    {
-        string body = await new StreamReader(ctx.Request.InputStream, Encoding.UTF8).ReadToEndAsync();
+        string body = await new StreamReader(ctx.Request.Body, Encoding.UTF8).ReadToEndAsync();
         using var doc = JsonDocument.Parse(body);
         var root = doc.RootElement;
 
@@ -238,7 +198,7 @@ public sealed class JarvisMeshServer : IDisposable
         if (ActivePairingOffer is null || DateTimeOffset.UtcNow > ActivePairingOffer.ExpiresAtUtc)
         {
             ctx.Response.StatusCode = 403;
-            await WriteJsonAsync(ctx.Response, new { error = "No active pairing offer or pairing code expired." });
+            await WriteJsonAsync(ctx.Response, new { error = "No active pairing offer or pairing code expired. Click 'Generate Fresh Pairing QR & Code' on Windows." });
             return;
         }
 
@@ -259,11 +219,10 @@ public sealed class JarvisMeshServer : IDisposable
             PairedAtUtc: DateTimeOffset.UtcNow,
             LastSeenUtc: DateTimeOffset.UtcNow,
             IsRevoked: false,
-            LastKnownLanEndpoint: ctx.Request.RemoteEndPoint.Address.ToString(),
+            LastKnownLanEndpoint: ctx.Connection.RemoteIpAddress?.ToString(),
             LastKnownVpnEndpoint: null
         );
 
-        // Require explicit owner approval on Windows
         bool approved = OnPairingApprovalRequested is null || await OnPairingApprovalRequested(candidate);
         if (!approved)
         {
@@ -274,7 +233,7 @@ public sealed class JarvisMeshServer : IDisposable
         }
 
         _database.UpsertPairedDevice(candidate);
-        ActivePairingOffer = null; // Consume one-time code immediately
+        ActivePairingOffer = null;
         _database.LogActivity(peerName, "pairing.success", PermissionCategory.CategoryD_SensitiveActions, true, $"Paired {peerName} ({peerId}).");
 
         await WriteJsonAsync(ctx.Response, new
@@ -288,7 +247,7 @@ public sealed class JarvisMeshServer : IDisposable
         });
     }
 
-    private async Task HandleSessionHandshakeAsync(HttpListenerContext ctx, IPAddress remoteIp)
+    private async Task HandleSessionHandshakeAsync(HttpContext ctx)
     {
         if (_accessControl.IsLockdownActive)
         {
@@ -297,7 +256,7 @@ public sealed class JarvisMeshServer : IDisposable
             return;
         }
 
-        string body = await new StreamReader(ctx.Request.InputStream, Encoding.UTF8).ReadToEndAsync();
+        string body = await new StreamReader(ctx.Request.Body, Encoding.UTF8).ReadToEndAsync();
         using var doc = JsonDocument.Parse(body);
         var root = doc.RootElement;
 
@@ -328,6 +287,7 @@ public sealed class JarvisMeshServer : IDisposable
         byte[] peerEcdhPub = Convert.FromBase64String(peer.KeyAgreementPublicKeyBase64);
         byte[] sessionKey = CryptoEngine.DeriveSessionKey(_identity.KeyAgreementPrivateKeyPkcs8, peerEcdhPub, salt);
 
+        var remoteIp = ctx.Connection.RemoteIpAddress ?? IPAddress.Loopback;
         var connType = IsTailscaleOrWireGuardAddress(remoteIp)
             ? ConnectionState.ConnectedRemotely
             : ConnectionState.ConnectedLocally;
@@ -357,9 +317,9 @@ public sealed class JarvisMeshServer : IDisposable
         });
     }
 
-    private async Task HandleEncryptedEnvelopeAsync(HttpListenerContext ctx, IPAddress remoteIp)
+    private async Task HandleEncryptedEnvelopeAsync(HttpContext ctx)
     {
-        string body = await new StreamReader(ctx.Request.InputStream, Encoding.UTF8).ReadToEndAsync();
+        string body = await new StreamReader(ctx.Request.Body, Encoding.UTF8).ReadToEndAsync();
         var envelope = JsonSerializer.Deserialize<EncryptedEnvelope>(body);
         if (envelope is null)
         {
@@ -368,7 +328,7 @@ public sealed class JarvisMeshServer : IDisposable
             return;
         }
 
-        var responseEnvelope = await ProcessEncryptedEnvelopeAsync(envelope, remoteIp);
+        var responseEnvelope = await ProcessEncryptedEnvelopeAsync(envelope, ctx.Connection.RemoteIpAddress);
         if (responseEnvelope is null)
         {
             ctx.Response.StatusCode = 401;
@@ -522,21 +482,26 @@ public sealed class JarvisMeshServer : IDisposable
         return JsonSerializer.Serialize(new { ackChunk = chunkIndex, receivedChunks = state.ReceivedChunks, totalChunks });
     }
 
-    private async Task HandleWebSocketAsync(HttpListenerContext ctx, IPAddress remoteIp, CancellationToken ct)
+    private async Task HandleWebSocketAsync(HttpContext ctx, CancellationToken ct)
     {
-        string? sessionId = ctx.Request.QueryString["sessionId"];
-        string? deviceId = ctx.Request.QueryString["deviceId"];
+        if (!ctx.WebSockets.IsWebSocketRequest)
+        {
+            ctx.Response.StatusCode = 400;
+            return;
+        }
+
+        string? sessionId = ctx.Request.Query["sessionId"];
+        string? deviceId = ctx.Request.Query["deviceId"];
         if (string.IsNullOrWhiteSpace(sessionId) || string.IsNullOrWhiteSpace(deviceId)
             || _accessControl.ValidateSession(sessionId, deviceId) is null)
         {
             ctx.Response.StatusCode = 401;
-            ctx.Response.Close();
             return;
         }
 
-        var wsCtx = await ctx.AcceptWebSocketAsync(null);
-        var ws = wsCtx.WebSocket;
+        var ws = await ctx.WebSockets.AcceptWebSocketAsync();
         _connectedSockets[deviceId] = ws;
+        var remoteIp = ctx.Connection.RemoteIpAddress ?? IPAddress.Loopback;
         var connState = IsTailscaleOrWireGuardAddress(remoteIp) ? ConnectionState.ConnectedRemotely : ConnectionState.ConnectedLocally;
         UpdatePeerState(connState, $"Live encrypted tunnel established with {deviceId}");
 
@@ -568,9 +533,6 @@ public sealed class JarvisMeshServer : IDisposable
         }
     }
 
-    /// <summary>
-    /// Pushes an encrypted command from Windows Companion to the connected OnePlus 13 over WebSocket.
-    /// </summary>
     public async Task<bool> SendCommandToPeerAsync(string peerDeviceId, CommandRequest command)
     {
         if (!_connectedSockets.TryGetValue(peerDeviceId, out var ws) || ws.State != WebSocketState.Open)
@@ -591,71 +553,6 @@ public sealed class JarvisMeshServer : IDisposable
         byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(env));
         await ws.SendAsync(bytes, WebSocketMessageType.Text, true, CancellationToken.None);
         return true;
-    }
-
-    private async Task RunLanDiscoveryBeaconAsync(CancellationToken ct)
-    {
-        try
-        {
-            _udpBeacon = new UdpClient(8444);
-            while (!ct.IsCancellationRequested)
-            {
-                var result = await _udpBeacon.ReceiveAsync(ct);
-                string text = Encoding.UTF8.GetString(result.Buffer);
-                if (text == "JARVIS_DISCOVER_V1")
-                {
-                    var (lan, vpn, _) = HardwareDetector.DetectNetworkEndpoints();
-                    string reply = JsonSerializer.Serialize(new
-                    {
-                        deviceId = _identity.LocalIdentity.DeviceId,
-                        deviceName = _identity.LocalIdentity.DeviceName,
-                        lanIp = lan,
-                        vpnIp = vpn,
-                        port = Port
-                    });
-                    byte[] bytes = Encoding.UTF8.GetBytes(reply);
-                    await _udpBeacon.SendAsync(bytes, bytes.Length, result.RemoteEndPoint);
-                }
-            }
-        }
-        catch { }
-    }
-
-    private void UpdatePeerState(ConnectionState state, string note)
-    {
-        CurrentPeerState = state;
-        OnConnectionStateChanged?.Invoke(state, note);
-        OnServerLog?.Invoke(note);
-    }
-
-    private static async Task WriteJsonAsync(HttpListenerResponse resp, object obj)
-    {
-        resp.ContentType = "application/json; charset=utf-8";
-        byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(obj));
-        resp.ContentLength64 = bytes.Length;
-        await resp.OutputStream.WriteAsync(bytes);
-        resp.OutputStream.Close();
-    }
-
-    public static bool IsPrivateOrMeshAddress(IPAddress ip)
-    {
-        if (IPAddress.IsLoopback(ip)) return true;
-        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
-        byte[] b = ip.GetAddressBytes();
-        if (b.Length != 4) return ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal;
-
-        if (b[0] == 10) return true;
-        if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;
-        if (b[0] == 192 && b[1] == 168) return true;
-        if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return true; // Tailscale / WireGuard CGNAT
-        return false;
-    }
-
-    private static bool IsTailscaleOrWireGuardAddress(IPAddress ip)
-    {
-        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
-        byte[] b = ip.GetAddressBytes();
-        return b.Length == 4 && b[0] == 100 && b[1] >= 64 && b[1] <= 127;
     }
 
     private async Task<CommandResponse> HandleDownloadFileAsync(CommandRequest req)
@@ -714,6 +611,68 @@ public sealed class JarvisMeshServer : IDisposable
             }
             catch { }
         }
+    }
+
+    private async Task RunLanDiscoveryBeaconAsync(CancellationToken ct)
+    {
+        try
+        {
+            _udpBeacon = new UdpClient(8444);
+            while (!ct.IsCancellationRequested)
+            {
+                var result = await _udpBeacon.ReceiveAsync(ct);
+                string text = Encoding.UTF8.GetString(result.Buffer);
+                if (text == "JARVIS_DISCOVER_V1")
+                {
+                    var (lan, vpn, _) = HardwareDetector.DetectNetworkEndpoints();
+                    string reply = JsonSerializer.Serialize(new
+                    {
+                        deviceId = _identity.LocalIdentity.DeviceId,
+                        deviceName = _identity.LocalIdentity.DeviceName,
+                        lanIp = lan,
+                        vpnIp = vpn,
+                        port = Port
+                    });
+                    byte[] bytes = Encoding.UTF8.GetBytes(reply);
+                    await _udpBeacon.SendAsync(bytes, bytes.Length, result.RemoteEndPoint);
+                }
+            }
+        }
+        catch { }
+    }
+
+    private void UpdatePeerState(ConnectionState state, string note)
+    {
+        CurrentPeerState = state;
+        OnConnectionStateChanged?.Invoke(state, note);
+        OnServerLog?.Invoke(note);
+    }
+
+    private static async Task WriteJsonAsync(HttpResponse resp, object obj)
+    {
+        resp.ContentType = "application/json; charset=utf-8";
+        await resp.WriteAsync(JsonSerializer.Serialize(obj));
+    }
+
+    public static bool IsPrivateOrMeshAddress(IPAddress ip)
+    {
+        if (IPAddress.IsLoopback(ip)) return true;
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        byte[] b = ip.GetAddressBytes();
+        if (b.Length != 4) return ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal;
+
+        if (b[0] == 10) return true;
+        if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;
+        if (b[0] == 192 && b[1] == 168) return true;
+        if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return true;
+        return false;
+    }
+
+    private static bool IsTailscaleOrWireGuardAddress(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        byte[] b = ip.GetAddressBytes();
+        return b.Length == 4 && b[0] == 100 && b[1] >= 64 && b[1] <= 127;
     }
 
     public void Dispose()

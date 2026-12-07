@@ -177,9 +177,13 @@ public sealed class HardwareDetector
                         vpnIp = ip;
                         vpnProvider = "WireGuard";
                     }
-                    else if (lanIp is null && (ip.StartsWith("192.168.") || ip.StartsWith("10.") || ip.StartsWith("172.")))
+                    else if (ip.StartsWith("192.168.") || ip.StartsWith("10.") || ip.StartsWith("172."))
                     {
-                        lanIp = ip;
+                        bool hasGateway = nic.GetIPProperties().GatewayAddresses.Count > 0;
+                        if (hasGateway || lanIp is null)
+                        {
+                            lanIp = ip;
+                        }
                     }
                 }
             }
