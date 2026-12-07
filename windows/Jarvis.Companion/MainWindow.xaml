@@ -51,6 +51,7 @@
                         <Button x:Name="NavRemoteControl" Content="Remote Phone Control" Style="{StaticResource NavButton}" Click="Nav_Click" CommandParameter="RemoteControl"/>
 
                         <TextBlock Text="DATA &amp; AI" Style="{StaticResource SidebarGroupLabel}"/>
+                        <Button x:Name="NavAutomations" Content="Automations &amp; Tools" Style="{StaticResource NavButton}" Click="Nav_Click" CommandParameter="Automations"/>
                         <Button x:Name="NavFiles" Content="Secure File Sharing" Style="{StaticResource NavButton}" Click="Nav_Click" CommandParameter="Files"/>
                         <Button x:Name="NavAiModels" Content="Local AI Models" Style="{StaticResource NavButton}" Click="Nav_Click" CommandParameter="AiModels"/>
 
@@ -147,13 +148,20 @@
 
                                 <Grid>
                                     <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBox x:Name="TxtCommandInput" Background="#0B1016" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}" Padding="12,9" FontSize="13" CaretBrush="{StaticResource AccentTealBrush}" KeyDown="TxtCommandInput_KeyDown"/>
-                                    <Button Grid.Column="1" Content="Ask Photo" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" ToolTip="Pick a photo and ask JARVIS what is in it (100% local Ollama Vision)" Click="BtnAskPhoto_Click"/>
-                                    <Button Grid.Column="2" Content="Run Command" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" Click="BtnExecuteCommand_Click"/>
+                                    <ComboBox x:Name="CmbCommandTarget" Grid.Column="0" SelectedIndex="0" Width="96" Margin="0,0,8,0" VerticalContentAlignment="Center" ToolTip="Select target device (Ctrl+Alt+J opens Command Bar)">
+                                        <ComboBoxItem Content="Auto"/>
+                                        <ComboBoxItem Content="Laptop"/>
+                                        <ComboBoxItem Content="Phone"/>
+                                        <ComboBoxItem Content="Both"/>
+                                    </ComboBox>
+                                    <TextBox x:Name="TxtCommandInput" Grid.Column="1" Background="#0B1016" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}" Padding="12,9" FontSize="13" CaretBrush="{StaticResource AccentTealBrush}" KeyDown="TxtCommandInput_KeyDown"/>
+                                    <Button Grid.Column="2" Content="Ask Photo" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" ToolTip="Pick a photo and ask JARVIS what is in it (100% local Ollama Vision)" Click="BtnAskPhoto_Click"/>
+                                    <Button Grid.Column="3" Content="Run Command" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" Click="BtnExecuteCommand_Click"/>
                                 </Grid>
                             </StackPanel>
                         </Border>
@@ -346,6 +354,87 @@
                                     <Button DockPanel.Dock="Right" Content="Cancel Selected Pending" Style="{StaticResource SecondaryButton}" Padding="10,5" FontSize="11" Click="BtnCancelPendingAlert_Click"/>
                                 </DockPanel>
                                 <ListBox x:Name="AlertTimelineList" Background="#0B1016" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}" Height="160" FontFamily="Consolas" FontSize="11.5"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- SCREEN: AUTOMATIONS, INTEGRATIONS & ADVANCED TOOLS -->
+                    <StackPanel x:Name="ScreenAutomations" Visibility="Collapsed">
+                        <Border Style="{StaticResource ConsoleCard}">
+                            <StackPanel>
+                                <TextBlock Text="Routine Builder (6 Templates + Natural-Language Preview)" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource AccentTealBrush}" Margin="0,0,0,6"/>
+                                <TextBlock Text="Test runs (dry-run) preview every step before execution. Sensitive actions require explicit approval." FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,10"/>
+                                <WrapPanel Margin="0,0,0,10">
+                                    <Button Content="▶ Start Coding" Style="{StaticResource PrimaryButton}" Margin="0,0,8,8" Click="Routine_Click" Tag="start_coding"/>
+                                    <Button Content="☀ Morning Brief" Style="{StaticResource PrimaryButton}" Margin="0,0,8,8" Click="Routine_Click" Tag="morning_brief"/>
+                                    <Button Content="⇄ Send to Laptop" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="Routine_Click" Tag="send_to_laptop"/>
+                                    <Button Content="◎ Meeting Mode" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="Routine_Click" Tag="meeting_mode"/>
+                                    <Button Content="✉ Client Follow-up" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="Routine_Click" Tag="client_followup"/>
+                                    <Button Content="☾ Wrap Up" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="Routine_Click" Tag="wrap_up"/>
+                                </WrapPanel>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="TxtNlRoutineInput" Background="#0B1016" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}" Padding="10,8" ToolTip="Describe a routine in English or Hinglish"/>
+                                    <Button Grid.Column="1" Content="Preview Routine" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Click="BtnPreviewNlRoutine_Click"/>
+                                </Grid>
+                                <TextBlock x:Name="RoutineOutputText" FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource AccentTealBrush}" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="14"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <!-- Local Document & PDF Search + Hinglish Tasks -->
+                            <Border Grid.Column="0" Style="{StaticResource ConsoleCard}">
+                                <StackPanel>
+                                    <TextBlock Text="Local Docs &amp; PDF Search (With Source Citations)" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource AccentTealBrush}" Margin="0,0,0,8"/>
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox x:Name="TxtDocSearchQuery" Background="#0B1016" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}" Padding="8,6"/>
+                                        <Button Grid.Column="1" Content="Search" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" Click="BtnSearchDocs_Click"/>
+                                    </Grid>
+                                    <ListBox x:Name="DocSearchResultsList" Background="#0B1016" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}" Height="110" FontFamily="Consolas" FontSize="11"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Presentation Controls, Quiet Hours & Backup -->
+                            <Border Grid.Column="2" Style="{StaticResource ConsoleCard}">
+                                <StackPanel>
+                                    <TextBlock Text="Presentation Controls, Quiet Hours &amp; Backup" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource AccentTealBrush}" Margin="0,0,0,8"/>
+                                    <WrapPanel Margin="0,0,0,8">
+                                        <Button Content="Start Slides" Style="{StaticResource SecondaryButton}" Margin="0,0,6,6" Click="Presentation_Click" Tag="start"/>
+                                        <Button Content="◀ Prev" Style="{StaticResource SecondaryButton}" Margin="0,0,6,6" Click="Presentation_Click" Tag="prev"/>
+                                        <Button Content="Next ▶" Style="{StaticResource PrimaryButton}" Margin="0,0,6,6" Click="Presentation_Click" Tag="next"/>
+                                        <Button Content="Black" Style="{StaticResource SecondaryButton}" Margin="0,0,6,6" Click="Presentation_Click" Tag="black"/>
+                                        <Button Content="End" Style="{StaticResource SecondaryButton}" Margin="0,0,6,6" Click="Presentation_Click" Tag="end"/>
+                                    </WrapPanel>
+                                    <WrapPanel>
+                                        <CheckBox x:Name="ChkQuietHours" Content="Quiet Hours Digest (22:00–07:00)" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,6,12,6" Click="ChkQuietHours_Click"/>
+                                        <Button Content="Export Encrypted Backup" Style="{StaticResource SecondaryButton}" Padding="10,5" FontSize="11.5" Click="BtnExportBackup_Click"/>
+                                    </WrapPanel>
+                                    <TextBlock x:Name="ToolsFeedbackText" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,8,0,0" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <!-- Opt-in Integrations & Activity Inbox -->
+                        <Border Style="{StaticResource ConsoleCard}">
+                            <StackPanel>
+                                <TextBlock Text="Opt-In Live Integrations (Explicit Approval Before Publishing)" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource AccentTealBrush}" Margin="0,0,0,8"/>
+                                <ListBox x:Name="IntegrationsList" Background="#0B1016" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}" Height="105" FontFamily="Consolas" FontSize="11.5" Margin="0,0,0,8"/>
+                                <WrapPanel>
+                                    <Button Content="Toggle Selected Integration Opt-In" Style="{StaticResource SecondaryButton}" Click="BtnToggleIntegration_Click"/>
+                                </WrapPanel>
                             </StackPanel>
                         </Border>
                     </StackPanel>

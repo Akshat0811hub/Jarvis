@@ -47,6 +47,7 @@ public sealed class AccessControlEngine
         ["device.ring"] = PermissionCategory.CategoryB_DeviceOperations,
         ["media.control"] = PermissionCategory.CategoryB_DeviceOperations,
         ["media.volume"] = PermissionCategory.CategoryB_DeviceOperations,
+        ["presentation.control"] = PermissionCategory.CategoryB_DeviceOperations,
         ["browser.open_url"] = PermissionCategory.CategoryB_DeviceOperations,
         ["browser.search"] = PermissionCategory.CategoryB_DeviceOperations,
         ["browser.chatgpt"] = PermissionCategory.CategoryB_DeviceOperations,

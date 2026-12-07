@@ -73,6 +73,11 @@ public sealed class DesktopAutomationEngine
     private const byte VK_MEDIA_PREV_TRACK = 0xB1;
     private const byte VK_MEDIA_STOP = 0xB2;
     private const byte VK_MEDIA_PLAY_PAUSE = 0xB3;
+    private const byte VK_LEFT = 0x25;
+    private const byte VK_RIGHT = 0x27;
+    private const byte VK_F5 = 0x74;
+    private const byte VK_ESCAPE = 0x1B;
+    private const byte VK_B = 0x42;
     private const uint KEYEVENTF_KEYUP = 0x0002;
 
     public DesktopAutomationEngine(
@@ -171,6 +176,7 @@ public sealed class DesktopAutomationEngine
                 "device.ring" => HandleRingLaptop(request),
                 "media.control" => HandleMediaControl(request),
                 "media.volume" => HandleVolumeControl(request),
+                "presentation.control" => HandlePresentationControl(request),
                 "browser.open_url" => HandleOpenUrl(request),
                 "browser.search" => HandleWebSearch(request),
                 "browser.chatgpt" => HandleChatGptPrompt(request),
@@ -374,6 +380,23 @@ public sealed class DesktopAutomationEngine
         byte vk = op == "down" ? VK_VOLUME_DOWN : VK_VOLUME_UP;
         for (int i = 0; i < steps; i++) SendVirtualKey(vk);
         return new CommandResponse(req.CommandId, true, $"Adjusted volume {op} ({steps} steps).");
+    }
+
+    private CommandResponse HandlePresentationControl(CommandRequest req)
+    {
+        string op = req.Parameters.GetValueOrDefault("operation", "next").ToLowerInvariant();
+        byte vk = op switch
+        {
+            "next" or "forward" => VK_RIGHT,
+            "prev" or "previous" or "back" => VK_LEFT,
+            "start" => VK_F5,
+            "end" or "stop" or "exit" => VK_ESCAPE,
+            "black" or "blank" => VK_B,
+            _ => (byte)0
+        };
+        if (vk == 0) return new CommandResponse(req.CommandId, false, $"Unknown presentation command '{op}'.");
+        SendVirtualKey(vk);
+        return new CommandResponse(req.CommandId, true, $"Presentation command '{op}' executed on laptop.");
     }
 
     private CommandResponse HandleOpenUrl(CommandRequest req)

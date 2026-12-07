@@ -412,4 +412,77 @@ public sealed class JarvisEcosystemTests : IDisposable
         Assert.Equal("s-fresh", valid!.SessionId);
         Assert.Single(acl.GetActiveSessions());
     }
+
+    [Fact]
+    public async Task DailyAutomationHub_RoutinesHandoffInboxSearchBackupAndWol_WorkEndToEnd()
+    {
+        var hub = new DailyAutomationHub(_secretStore, _database);
+
+        // 1. All 6 default templates shipped
+        var routines = hub.GetRoutines();
+        Assert.Contains(routines, r => r.Id == "start_coding");
+        Assert.Contains(routines, r => r.Id == "morning_brief");
+        Assert.Contains(routines, r => r.Id == "send_to_laptop");
+        Assert.Contains(routines, r => r.Id == "meeting_mode");
+        Assert.Contains(routines, r => r.Id == "client_followup");
+        Assert.Contains(routines, r => r.Id == "wrap_up");
+
+        // 2. Dry-run & sensitive step approval gate
+        var dryReport = await hub.ExecuteRoutineAsync("wrap_up", _ => Task.FromResult((true, "ok")), dryRun: true);
+        Assert.True(dryReport.IsDryRun);
+        Assert.Equal(3, dryReport.StepResults.Count);
+
+        var gatedReport = await hub.ExecuteRoutineAsync("wrap_up", step => Task.FromResult((true, $"ran {step.Action}")), dryRun: false, sensitiveApproved: false);
+        Assert.True(gatedReport.StepResults.Last().RequiresApproval);
+        Assert.Contains(hub.GetInboxEntries(), e => e.Kind == "Approval" && e.Status == "PendingApproval");
+
+        // 3. Natural-language routine preview
+        var nl = hub.ParseNaturalLanguageRoutinePreview("Every morning open vscode and chrome and check battery");
+        Assert.Equal(RoutineTriggerKind.Scheduled, nl.Trigger);
+        Assert.True(nl.Steps.Count >= 3);
+
+        // 4. Handoff + Inbox deduplication & cancel
+        var h1 = hub.CreateOrUpdateHandoff("tx-1", "file", "Phone -> Laptop", "notes.pdf", "2 chunks", null, 1, 2);
+        Assert.Equal("InProgress", h1.Status);
+        var h2 = hub.CreateOrUpdateHandoff("tx-1", "file", "Phone -> Laptop", "notes.pdf", "2 chunks", @"C:\Downloads\notes.pdf", 2, 2);
+        Assert.Equal("Completed", h2.Status);
+        Assert.Single(hub.GetHandoffItems());
+
+        // 5. Document search with source citations + Hinglish voice note -> task
+        string docsDir = Path.Combine(_tempDir, "search_docs");
+        Directory.CreateDirectory(docsDir);
+        File.WriteAllText(Path.Combine(docsDir, "roadmap.md"), "Line 1\nPhase 4 Jarvis Citation Test\nLine 3");
+        var hits = hub.SearchDocumentsWithCitations(new Dictionary<string, string> { ["documents"] = docsDir }, "Citation Test");
+        Assert.Single(hits);
+        Assert.Equal("roadmap.md", hits[0].FileName);
+        Assert.Equal(2, hits[0].LineNumber);
+
+        var task = hub.ExtractTaskFromHinglishVoiceNote("Jarvis, kal client ko report bhejna hai");
+        Assert.Equal("Hinglish", task.SourceLanguage);
+        Assert.Equal("Tomorrow", task.DueHint);
+
+        // 6. Opt-in integrations & Quiet Hours digest
+        var gh = hub.SetIntegrationOptIn("GitHub", true);
+        Assert.True(gh.IsOptedIn);
+        Assert.True(gh.RequiresApprovalToPublish);
+
+        hub.ConfigureQuietHours(true, 0, 23);
+        Assert.True(hub.IsCurrentlyQuietHours(new DateTimeOffset(2026, 12, 7, 14, 0, 0, TimeSpan.Zero)));
+        string bufMsg = hub.BufferOrDeliverAlertForDigest("Deploy succeeded", new DateTimeOffset(2026, 12, 7, 14, 0, 0, TimeSpan.Zero));
+        Assert.Contains("Buffered", bufMsg);
+        Assert.Single(hub.FlushQuietHoursDigest());
+
+        // 7. Wake-on-LAN magic packet (6x 0xFF + 16x 6-byte MAC = 102 bytes)
+        byte[] wol = DailyAutomationHub.BuildWakeOnLanMagicPacket("AA:BB:CC:DD:EE:FF");
+        Assert.Equal(102, wol.Length);
+        Assert.Equal(0xFF, wol[0]);
+        Assert.Equal(0xAA, wol[6]);
+
+        // 8. AES-256-GCM Encrypted Backup & Restore
+        _database.SaveMemory("project_focus", "Jarvis v2.3");
+        string backup = hub.ExportEncryptedBackup("MyStrongPass123!");
+        Assert.Contains("JARVIS-BACKUP-AES256GCM-V1", backup);
+        int restored = hub.ImportEncryptedBackup(backup, "MyStrongPass123!");
+        Assert.True(restored >= 6);
+    }
 }

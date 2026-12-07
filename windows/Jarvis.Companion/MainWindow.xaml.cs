@@ -31,6 +31,7 @@ public partial class MainWindow : Window
     private readonly HardwareDetector _hardwareDetector;
     private readonly WindowsLocationService _locationService;
     private readonly DesktopAutomationEngine _automationEngine;
+    private readonly DailyAutomationHub _automationHub;
     private readonly LocalAiEngine _aiEngine;
     private readonly JarvisMeshServer _meshServer;
 
@@ -74,6 +75,7 @@ public partial class MainWindow : Window
             _secretStore);
 
         _automationEngine = new DesktopAutomationEngine(_accessControl, _database, _hardwareDetector);
+        _automationHub = new DailyAutomationHub(_secretStore, _database);
         _aiEngine = new LocalAiEngine
         {
             ActiveLocalModel = _hardwareProfile.RecommendedOllamaModel,
@@ -128,7 +130,7 @@ public partial class MainWindow : Window
         if (e.Mode == Microsoft.Win32.PowerModes.Resume)
         {
             _ = _meshServer.HandleWindowsPowerResumeAsync();
-            Dispatcher.BeginInvoke(RefreshDeviceBridge);
+            Dispatcher.BeginInvoke(UpdateBridgeTiles);
         }
     }
 
@@ -442,7 +444,7 @@ public partial class MainWindow : Window
         UIElement[] screens =
         [
             ScreenWelcome, ScreenPairing, ScreenAssistant, ScreenConnections, ScreenLocation,
-            ScreenRemoteControl, ScreenFiles, ScreenAiModels, ScreenSecurity, ScreenPrivacy, ScreenHistory
+            ScreenRemoteControl, ScreenAutomations, ScreenFiles, ScreenAiModels, ScreenSecurity, ScreenPrivacy, ScreenHistory
         ];
         foreach (var s in screens) s.Visibility = Visibility.Collapsed;
 
@@ -450,7 +452,7 @@ public partial class MainWindow : Window
         System.Windows.Controls.Button[] navButtons =
         [
             NavAssistant, NavWelcome, NavPairing, NavConnections, NavLocation,
-            NavRemoteControl, NavFiles, NavAiModels, NavSecurity, NavPrivacy, NavHistory
+            NavRemoteControl, NavAutomations, NavFiles, NavAiModels, NavSecurity, NavPrivacy, NavHistory
         ];
         foreach (var b in navButtons) b.Tag = null;
 
@@ -462,12 +464,96 @@ public partial class MainWindow : Window
             case "Connections": ScreenConnections.Visibility = Visibility.Visible; NavConnections.Tag = "ACTIVE"; TopScreenTitle.Text = "Connection Manager"; RefreshPairedDevices(); break;
             case "Location": ScreenLocation.Visibility = Visibility.Visible; NavLocation.Tag = "ACTIVE"; TopScreenTitle.Text = "Find My & Location"; break;
             case "RemoteControl": ScreenRemoteControl.Visibility = Visibility.Visible; NavRemoteControl.Tag = "ACTIVE"; TopScreenTitle.Text = "Remote Phone Control"; break;
+            case "Automations": ScreenAutomations.Visibility = Visibility.Visible; NavAutomations.Tag = "ACTIVE"; TopScreenTitle.Text = "Automations & Tools"; RefreshAutomationsView(); break;
             case "Files": ScreenFiles.Visibility = Visibility.Visible; NavFiles.Tag = "ACTIVE"; TopScreenTitle.Text = "Secure File Sharing"; break;
             case "AiModels": ScreenAiModels.Visibility = Visibility.Visible; NavAiModels.Tag = "ACTIVE"; TopScreenTitle.Text = "Local AI Models"; break;
             case "Security": ScreenSecurity.Visibility = Visibility.Visible; NavSecurity.Tag = "ACTIVE"; TopScreenTitle.Text = "Security Centre"; break;
             case "Privacy": ScreenPrivacy.Visibility = Visibility.Visible; NavPrivacy.Tag = "ACTIVE"; TopScreenTitle.Text = "Privacy & Data"; break;
             case "History": ScreenHistory.Visibility = Visibility.Visible; NavHistory.Tag = "ACTIVE"; TopScreenTitle.Text = "Activity History"; RefreshHistory(); break;
         }
+    }
+
+    private void RefreshAutomationsView()
+    {
+        ChkQuietHours.IsChecked = _automationHub.GetQuietHoursConfig().Enabled;
+        IntegrationsList.Items.Clear();
+        foreach (var item in _automationHub.GetIntegrations())
+        {
+            string sync = item.LastSyncUtc.HasValue ? item.LastSyncUtc.Value.ToLocalTime().ToString("HH:mm") : "Never";
+            IntegrationsList.Items.Add($"{item.Provider,-14} | {(item.IsOptedIn ? "OPTED IN " : "OFF      ")} | Sync: {sync,-5} | {item.CachedSummary}");
+        }
+    }
+
+    private void BtnPreviewNlRoutine_Click(object sender, RoutedEventArgs e)
+    {
+        string prompt = TxtNlRoutineInput.Text.Trim();
+        if (string.IsNullOrEmpty(prompt)) return;
+        var preview = _automationHub.ParseNaturalLanguageRoutinePreview(prompt);
+        _automationHub.SaveRoutine(preview);
+        var stepLines = preview.Steps.Select((s, i) => $"  {i + 1}. {s.Label} ({s.Action}){(s.IsSensitive ? " [Requires Approval]" : "")}");
+        RoutineOutputText.Text = $"Preview saved as '{preview.Name}' [Trigger: {preview.Trigger}]:\n" + string.Join("\n", stepLines);
+    }
+
+    private void BtnSearchDocs_Click(object sender, RoutedEventArgs e)
+    {
+        DocSearchResultsList.Items.Clear();
+        string q = TxtDocSearchQuery.Text.Trim();
+        if (string.IsNullOrEmpty(q)) return;
+        var hits = _automationHub.SearchDocumentsWithCitations(_automationEngine.AllowedFolders, q);
+        if (hits.Count == 0)
+        {
+            DocSearchResultsList.Items.Add($"No matches for '{q}' in allowlisted folders/PDFs/notes.");
+            return;
+        }
+        foreach (var h in hits)
+        {
+            DocSearchResultsList.Items.Add($"[{h.FolderAlias}/{h.FileName}:L{h.LineNumber}] {h.Snippet}");
+        }
+    }
+
+    private async void Presentation_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string op) return;
+        var res = await _automationEngine.ExecuteAsync(
+            new CommandRequest(Guid.NewGuid().ToString("N"), "presentation.control", new() { ["operation"] = op }),
+            "WindowsLocal", isRemoteRequest: false);
+        ToolsFeedbackText.Text = res.Message;
+    }
+
+    private void ChkQuietHours_Click(object sender, RoutedEventArgs e)
+    {
+        bool enabled = ChkQuietHours.IsChecked == true;
+        _automationHub.ConfigureQuietHours(enabled, 22, 7);
+        ToolsFeedbackText.Text = enabled
+            ? "Quiet Hours enabled (22:00–07:00): non-critical alerts will buffer into a digest."
+            : "Quiet Hours disabled: alerts deliver immediately.";
+    }
+
+    private void BtnExportBackup_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string backupJson = _automationHub.ExportEncryptedBackup("JARVIS-LOCAL-OWNER-KEY-2026");
+            string outPath = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                $"JARVIS-Backup-{DateTime.Now:yyyyMMdd-HHmm}.jarvisbak");
+            File.WriteAllText(outPath, backupJson);
+            ToolsFeedbackText.Text = $"Encrypted AES-256-GCM backup saved to: {outPath}";
+        }
+        catch (Exception ex)
+        {
+            ToolsFeedbackText.Text = $"Backup failed: {ex.Message}";
+        }
+    }
+
+    private void BtnToggleIntegration_Click(object sender, RoutedEventArgs e)
+    {
+        int idx = IntegrationsList.SelectedIndex;
+        var all = _automationHub.GetIntegrations();
+        if (idx < 0 || idx >= all.Count) return;
+        var current = all[idx];
+        _automationHub.SetIntegrationOptIn(current.Provider, !current.IsOptedIn);
+        RefreshAutomationsView();
     }
 
     private void GoToPairing_Click(object sender, RoutedEventArgs e) => SwitchScreen("Pairing");

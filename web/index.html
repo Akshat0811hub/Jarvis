@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>J.A.R.V.I.S. — Private Device Console</title>
+  <meta name="description" content="Private, local-first personal device mesh for OnePlus (Android), Windows Companion, and NoiseFit Endeavour Pro." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="ambient-glow" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <div>
+        <div class="brand-name">J.A.R.V.I.S.</div>
+        <div class="brand-sub">PRIVATE DEVICE CONSOLE • v2.3.0</div>
+      </div>
+    </div>
+    <nav class="topnav" aria-label="Primary navigation">
+      <a href="#bridge">Live Bridge</a>
+      <a href="#command-bar">Command Bar</a>
+      <a href="#routines">Routines</a>
+      <a href="#setup">OnePlus &amp; Watch</a>
+      <a href="#security">Security</a>
+      <a class="nav-pill" href="https://github.com/Akshat0811hub/Jarvis" target="_blank" rel="noopener">GitHub ↗</a>
+    </nav>
+  </header>
+
+  <main class="container">
+    <!-- HERO & LIVE DEVICE BRIDGE -->
+    <section id="bridge" class="hero">
+      <div class="hero-copy">
+        <p class="eyebrow">LOCAL-FIRST PERSONAL MESH • LAN + TAILSCALE</p>
+        <h1>OnePlus, Windows &amp; Endeavour Pro — locked in sync.</h1>
+        <p class="lead">
+          Service-owned encrypted WebSocket tunnel that stays connected while your OnePlus CPH2649 is locked in your pocket,
+          with verified phone-to-watch notification timelines, Hinglish voice commands, and zero cloud dependency.
+        </p>
+      </div>
+
+      <div class="card bridge-card" aria-label="Device Bridge Topology">
+        <div class="bridge-controls" role="group" aria-label="Simulate mesh connection state">
+          <span class="mono-label">BRIDGE STATE</span>
+          <div class="pill-row">
+            <button class="state-pill active" data-state="lan">Connected via LAN</button>
+            <button class="state-pill" data-state="tailscale">Connected via Tailscale</button>
+            <button class="state-pill" data-state="reconnecting">Reconnecting</button>
+            <button class="state-pill" data-state="paused">Paused</button>
+            <button class="state-pill danger" data-state="lockdown">Lockdown</button>
+          </div>
+        </div>
+
+        <div class="bridge-grid">
+          <article class="device-tile">
+            <div class="tile-head">
+              <h2>OnePlus CPH2649</h2>
+              <span id="phone-badge" class="badge badge-teal">LOCKED • LIVE</span>
+            </div>
+            <p class="mono-meta">Android 16 • specialUse FGS • Battery 84%</p>
+            <p id="phone-detail" class="tile-note">Service-owned OkHttp WebSocket + bounded wake-lock for instant locked-screen replies.</p>
+          </article>
+
+          <div class="bridge-link" aria-hidden="true">
+            <div id="link-track" class="link-track active">
+              <span class="pulse-dot"></span>
+            </div>
+            <div id="link-label" class="link-label">AES-256-GCM • LAN</div>
+          </div>
+
+          <article class="device-tile">
+            <div class="tile-head">
+              <h2>Windows Companion</h2>
+              <span id="laptop-badge" class="badge badge-teal">ONLINE</span>
+            </div>
+            <p class="mono-meta">Kestrel :8443 • Ollama Local AI • Ctrl+Alt+J</p>
+            <p id="laptop-detail" class="tile-note">Session-bound WebSocket dispatch, sleep/wake recovery, and resumable signed OTA server.</p>
+          </article>
+        </div>
+
+        <div class="watch-strip">
+          <span class="watch-dot"></span>
+          <span><strong>NoiseFit Endeavour Pro:</strong> Notification mirror timeline (Queued → Sent → Posted on phone) + experimental lower-button VoiceInteractionService.</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- INTERACTIVE COMMAND BAR + 3 PINNED ROUTINES -->
+    <section id="command-bar" class="section">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">COMMAND BAR &amp; PINNED ROUTINES</p>
+          <h2>English, Hindi &amp; Hinglish — routed with zero hallucination.</h2>
+        </div>
+        <span class="kbd-hint">Windows Shortcut: <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>J</kbd></span>
+      </div>
+
+      <div class="card">
+        <div class="cmd-row">
+          <label class="sr-only" for="target-select">Target Device</label>
+          <select id="target-select" class="select-input">
+            <option value="Auto">Auto</option>
+            <option value="Laptop">Laptop</option>
+            <option value="Phone">Phone</option>
+            <option value="Both">Both</option>
+          </select>
+          <label class="sr-only" for="cmd-input">Command</label>
+          <input id="cmd-input" class="text-input" type="text" placeholder="Try: Jarvis, laptop ki battery kitni hai? or start coding..." autocomplete="off" />
+          <button id="run-cmd-btn" class="btn-primary">Run Preview</button>
+        </div>
+
+        <div id="autocomplete-row" class="chips-row" aria-label="Hinglish autocomplete suggestions"></div>
+
+        <div class="pinned-row">
+          <span class="mono-label">PINNED ROUTINES</span>
+          <div class="pill-row">
+            <button class="btn-teal-outline" data-routine="start_coding">▶ Start Coding</button>
+            <button class="btn-teal-outline" data-routine="morning_brief">☀ Morning Brief</button>
+            <button class="btn-teal-outline" data-routine="wrap_up">☾ Wrap Up</button>
+          </div>
+        </div>
+
+        <pre id="console-out" class="console-out" aria-live="polite">JARVIS READY • Select a pinned routine or type a Hinglish/English command to preview typed routing &amp; approval gates.</pre>
+      </div>
+    </section>
+
+    <!-- DAILY-USE FEATURES GRID -->
+    <section id="routines" class="section">
+      <p class="eyebrow">PHASE 4 DAILY-USE SUITE</p>
+      <h2>Built for real daily workflows.</h2>
+      <div class="feature-grid">
+        <article class="card feature-card">
+          <h3>6 Routine Templates</h3>
+          <p>Start Coding, Morning Brief, Send to Laptop, Meeting Mode, Client Follow-up, and Wrap Up — with dry-run previews, scheduled/event triggers, and approval gates.</p>
+        </article>
+        <article class="card feature-card">
+          <h3>Resumable Handoff &amp; Inbox</h3>
+          <p>Two-way links, files, screenshots, and notes with chunk resumption, SHA-256 verification, expiry tracking, and a deduplicated Activity Inbox.</p>
+        </article>
+        <article class="card feature-card">
+          <h3>Local AI &amp; Citations</h3>
+          <p>Search allowlisted folders, PDFs, and notes with file + line citations, local Ollama Vision OCR, Hinglish voice notes → tasks, and natural-language routine previews.</p>
+        </article>
+        <article class="card feature-card">
+          <h3>Opt-In Integrations &amp; Tools</h3>
+          <p>Opt-in Calendar, GitHub, Drive, Gmail drafts, and Home Assistant behind explicit publish approval — plus presentation controls, quiet-hours digests, AES-256-GCM backup, and Wake-on-LAN.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- ONEPLUS + NOISEFIT SETUP CHECKLIST -->
+    <section id="setup" class="section">
+      <p class="eyebrow">HARDWARE CHECKLISTS</p>
+      <h2>OnePlus CPH2649 &amp; NoiseFit Endeavour Pro</h2>
+      <div class="two-col">
+        <article class="card">
+          <h3>OnePlus Background Keepalive</h3>
+          <ul class="checklist">
+            <li><strong>Battery:</strong> App Info → Battery Usage → <em>Allow background activity</em> &amp; <em>Don't optimize</em>.</li>
+            <li><strong>Lock in Recents:</strong> Open Recents → ⋮ on J.A.R.V.I.S. → <em>Lock</em>.</li>
+            <li><strong>Notifications:</strong> Allow <code>POST_NOTIFICATIONS</code> and keep <code>J.A.R.V.I.S. Remote Actions &amp; Alerts</code> at High importance.</li>
+            <li><strong>Quick Access:</strong> Add the <em>J.A.R.V.I.S.</em> Quick Settings Tile and Home Screen Command Bar Widget.</li>
+          </ul>
+        </article>
+        <article class="card">
+          <h3>NoiseFit Endeavour Pro Setup</h3>
+          <ul class="checklist">
+            <li><strong>Mirroring:</strong> NoiseFit → My Device → Endeavour Pro → Notifications &amp; Alerts → enable <em>J.A.R.V.I.S.</em></li>
+            <li><strong>Categories:</strong> Start with Laptop Battery, Build Results, File Received, and Reminders.</li>
+            <li><strong>Lower-Button Voice (Experimental):</strong> Android Settings → Default Digital Assistant → select <em>J.A.R.V.I.S.</em></li>
+            <li><strong>Watch Face:</strong> NoiseFit → Watch Faces → Custom → Matte Black (<code>#0B1016</code>) + Teal (<code>#2DD4BF</code>) accent.</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <!-- SECURITY & RELEASE CENTER -->
+    <section id="security" class="section">
+      <p class="eyebrow">SECURITY &amp; RELEASE CENTER</p>
+      <h2>Zero cloud. Zero hardcoded IPs. Signed end-to-end.</h2>
+      <div class="two-col">
+        <article class="card">
+          <h3>Cryptographic Foundations</h3>
+          <p class="muted">
+            Every packet uses ECDH P-256 session derivation, AES-256-GCM encryption, and ECDSA P-256 signatures.
+            Emergency Lockdown persists across restarts, revokes sessions immediately, and requires OS owner authentication (Windows Hello / Android Keyguard) before restoring access.
+          </p>
+        </article>
+        <article class="card">
+          <h3>Release Versions (v2.3.0)</h3>
+          <p class="mono-meta">Android: com.jarvis.ecosystem v2.3.0 (20300) • targetSdk 35</p>
+          <p class="mono-meta">Windows: Jarvis.Companion v2.3.0 • .NET 8 WPF + Kestrel</p>
+          <p class="muted">Resumable HTTP Range OTA downloads with package, signing-certificate, version, and SHA-256 verification before install.</p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>Project J.A.R.V.I.S. • Private Local-First Device Ecosystem</span>
+    <span class="mono-meta">OnePlus CPH2649 ↔ Windows Laptop ↔ NoiseFit Endeavour Pro</span>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
