@@ -167,8 +167,8 @@ class HandsFreeVoiceListener(
                             sumSq += s * s
                         }
                         val rms = sqrt(sumSq / read)
-                        // Speech threshold (~900 RMS avoids background fan noise while catching normal speech)
-                        if (rms > 900.0) {
+                        // Sensitive low-volume speech threshold (~260 RMS catches soft indoor voice without idle spam)
+                        if (rms > 260.0) {
                             loudFrames++
                             if (loudFrames >= 2) {
                                 // Voice detected! Release AudioRecord immediately so SpeechRecognizer gets the mic
@@ -298,6 +298,8 @@ class HandsFreeVoiceListener(
                 } else {
                     awaitingCommandAfterWake = true
                     onWakeDetectedAwaitCommand()
+                    // Brief pause so "Yes sir" finishes speaking, then immediately open mic for next-line command
+                    pauseTemporarilyForTts(950L)
                 }
                 return
             }

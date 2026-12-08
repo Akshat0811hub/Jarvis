@@ -454,7 +454,16 @@ fun JarvisApp(
             val (ok, resMsg) = when (intent.action) {
                 "call.answer" -> PhoneAssistantActions.answerIncomingCall(context)
                 "call.decline" -> PhoneAssistantActions.declineCall(context)
-                "call.place" -> PhoneAssistantActions.callContact(context, intent.parameters["target"] ?: "")
+                "call.place" -> {
+                    val targetName = intent.parameters["target"] ?: ""
+                    val matches = PhoneAssistantActions.resolveContactCandidates(context, targetName, savedContactAliases)
+                    if (matches.size > 1) {
+                        openDraftComposer(targetName, "")
+                        Pair(true, "Found ${matches.size} contacts for '$targetName'. Tap your contact above to call.")
+                    } else {
+                        PhoneAssistantActions.callContact(context, targetName)
+                    }
+                }
                 "message.send" -> PhoneAssistantActions.sendMessage(
                     context,
                     intent.parameters["recipient"] ?: "",
@@ -620,8 +629,10 @@ fun JarvisApp(
             isAwaitingFollowUp = { pendingDeviceChoice != null },
             onStatusChanged = { st -> handsFreeStatus = st },
             onWakeDetectedAwaitCommand = {
-                handsFreeStatus = "LISTENING FOR YOUR COMMAND..."
-                onSpeak("Yes?")
+                handsFreeStatus = "YES SIR • SPEAK YOUR COMMAND..."
+                commandStatusLabel = "YES SIR • LISTENING"
+                transcript = transcript + "JARVIS: Yes sir, listening..."
+                onSpeak("Yes sir")
             },
             onCommandRecognized = { spoken ->
                 executeNaturalCommand(spoken, allowDeviceClarification = true)

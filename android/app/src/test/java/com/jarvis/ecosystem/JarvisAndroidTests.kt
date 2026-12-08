@@ -306,6 +306,14 @@ class JarvisAndroidTests {
         val rem = HinglishCommandRouter.route("Remind me when I'm back at my laptop to send invoice")
         assertEquals("reminder.laptop_return", rem.action)
         assertTrue(rem.parameters["note"]!!.contains("invoice", ignoreCase = true))
+
+        val callHinglish = HinglishCommandRouter.route("Rahul ko call karo")
+        assertEquals("call.place", callHinglish.action)
+        assertEquals("rahul", callHinglish.parameters["target"])
+
+        val callMummy = HinglishCommandRouter.route("Hey OnePlus Mummy ko phone lagao")
+        assertEquals("call.place", callMummy.action)
+        assertEquals("mummy", callMummy.parameters["target"])
     }
 
     @Test

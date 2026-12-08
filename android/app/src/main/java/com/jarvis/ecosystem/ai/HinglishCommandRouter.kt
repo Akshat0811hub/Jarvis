@@ -114,7 +114,14 @@ object HinglishCommandRouter {
             )
         }
 
-        // Place Call ("call Mom", "dial 9876543210", "Rahul ko call karo")
+        // Place Call in Hinglish ("Rahul ko call karo", "Mummy ko phone lagao", "call Mom", "dial 9876543210")
+        val hinglishCallMatch = Regex("(?i)^(.+?)\\s+ko\\s+(?:call|phone)\\s*(?:kar\\s*do|krdo|karo|kro|laga\\s*do|lagao|milao)$").find(lower)
+        if (hinglishCallMatch != null) {
+            val who = hinglishCallMatch.groupValues[1].trim(' ', ',', '.')
+            if (who.isNotBlank()) {
+                return RoutedIntent(TargetDevice.Android, "call.place", mapOf("target" to who), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+            }
+        }
         val callMatch = Regex("(?i)(?:call|dial)\\s+(.+)").find(lower)
         if (callMatch != null && !lower.contains("answer") && !lower.contains("decline")) {
             val who = callMatch.groupValues[1].replace(Regex("(?i)\\b(karo|krdo|kro|ko|please)\\b"), "").trim()

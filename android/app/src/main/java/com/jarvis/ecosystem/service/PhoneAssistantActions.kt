@@ -339,13 +339,22 @@ object PhoneAssistantActions {
     fun callContact(context: Context, target: String): Pair<Boolean, String> {
         val matches = resolveContactCandidates(context, target)
         if (matches.isEmpty()) {
-            return Pair(false, "Could not find '$target' in contacts (grant Contacts permission or include phone number).")
+            return Pair(false, "Could not find '$target' in contacts (grant Contacts permission or speak the phone number).")
         }
         if (matches.size > 1) {
             val summary = matches.take(3).joinToString(", ") { "${it.displayName} (${it.phoneLabel} ••••${it.lastFour})" }
             return Pair(false, "Multiple matches for '$target': $summary. Choose the contact in J.A.R.V.I.S. People.")
         }
         val match = matches.first()
+        val hasCallPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+        if (hasCallPerm) {
+            val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:${Uri.encode(match.normalizedE164)}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return runCatching {
+                context.startActivity(callIntent)
+                Pair(true, "Calling ${match.displayName} (••••${match.lastFour}).")
+            }.getOrElse { openSystemDialer(context, match.displayName, match.normalizedE164) }
+        }
         return openSystemDialer(context, match.displayName, match.normalizedE164)
     }
 
