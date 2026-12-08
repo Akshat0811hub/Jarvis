@@ -9,6 +9,8 @@ import com.jarvis.ecosystem.pairing.QrParseResult
 import com.jarvis.ecosystem.security.JarvisCryptoEngine
 import com.jarvis.ecosystem.security.OtaReleaseManifest
 import com.jarvis.ecosystem.security.OtaVerifier
+import com.jarvis.ecosystem.service.CapturedNotificationEntry
+import com.jarvis.ecosystem.service.ConnectBriefFormatter
 import com.jarvis.ecosystem.service.DraftTone
 import com.jarvis.ecosystem.service.NotificationChannelRouter
 import com.jarvis.ecosystem.service.NotificationDeliveryPolicy
@@ -314,6 +316,27 @@ class JarvisAndroidTests {
         val callMummy = HinglishCommandRouter.route("Hey OnePlus Mummy ko phone lagao")
         assertEquals("call.place", callMummy.action)
         assertEquals("mummy", callMummy.parameters["target"])
+    }
+
+    @Test
+    fun connectBriefFormatter_groupsGmailWhatsAppAndBlocksOtpPasswords() {
+        assertTrue(ConnectBriefFormatter.isSensitive("Bank Alert", "Your OTP is 482910"))
+        assertTrue(ConnectBriefFormatter.isSensitive("Security", "Reset password verification code"))
+        assertFalse(ConnectBriefFormatter.isSensitive("HR Team", "Interview confirmed for 4 PM"))
+
+        assertEquals("Gmail", ConnectBriefFormatter.classifyGroup("com.google.android.gm").first)
+        assertEquals("WhatsApp", ConnectBriefFormatter.classifyGroup("com.whatsapp").first)
+
+        val brief = ConnectBriefFormatter.formatBrief(
+            listOf(
+                CapturedNotificationEntry("Gmail", "Gmail", "HR Team", "Interview at 4 PM", "2026-12-08T10:00:00Z"),
+                CapturedNotificationEntry("WhatsApp", "WhatsApp", "Office wale Rahul", "Meeting link sent", "2026-12-08T10:01:00Z")
+            )
+        )
+        assertTrue(brief.contains("Gmail (1):"))
+        assertTrue(brief.contains("HR Team"))
+        assertTrue(brief.contains("WhatsApp (1):"))
+        assertTrue(brief.contains("Office wale Rahul"))
     }
 
     @Test

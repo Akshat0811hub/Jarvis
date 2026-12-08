@@ -323,6 +323,7 @@
                                 <TextBlock x:Name="RemotePhoneRecoveryHint" Text="If phone shows offline while locked, open J.A.R.V.I.S. on OnePlus → Background Health Check and set Battery Optimization to Don't Optimize." FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,12"/>
                                 <WrapPanel Margin="0,0,0,12">
                                     <Button Content="Check Battery" Style="{StaticResource PrimaryButton}" Margin="0,0,8,8" Click="BtnPhoneBattery_Click"/>
+                                    <Button Content="Inbox &amp; Gmail Brief" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="BtnPhoneInboxBrief_Click"/>
                                     <Button Content="Locate Phone" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="BtnLocatePhone_Click"/>
                                     <Button Content="Ring Phone" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Click="BtnRingPhone_Click"/>
                                     <Button Content="Lock Phone" Style="{StaticResource DangerButton}" Margin="0,0,8,8" Click="BtnLockPhone_Click"/>

@@ -290,6 +290,8 @@ class JarvisConnectionService : Service() {
     @Volatile private var lastPostedStatusSignature: String = ""
     @Volatile private var lastBlockerKey: String = ""
     @Volatile private var lastBlockerNotifiedAtMs: Long = 0L
+    @Volatile private var lastConnectBriefSentAtMs: Long = 0L
+    @Volatile private var lastConnectBriefHash: Int = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -309,6 +311,21 @@ class JarvisConnectionService : Service() {
                         "${rem.contactName}: ${rem.note}",
                         null
                     )
+                }
+                // Auto-send Gmail / WhatsApp / Important Inbox Brief on connect (5-min cooldown + dedup)
+                serviceScope.launch {
+                    kotlinx.coroutines.delay(1500L)
+                    val entries = JarvisNotificationListener.capturedEntries.toList()
+                    if (entries.isNotEmpty()) {
+                        val brief = ConnectBriefFormatter.formatBrief(entries)
+                        val now = System.currentTimeMillis()
+                        val hash = brief.hashCode()
+                        if (brief.isNotBlank() && (hash != lastConnectBriefHash || (now - lastConnectBriefSentAtMs) > 5L * 60L * 1000L)) {
+                            lastConnectBriefHash = hash
+                            lastConnectBriefSentAtMs = now
+                            mesh.sendConnectBriefOverWebSocket(brief, entries.size)
+                        }
+                    }
                 }
             }
         }
@@ -560,8 +577,12 @@ class JarvisConnectionService : Service() {
             }
 
             "notify.summaries" -> {
-                val notes = JarvisNotificationListener.recentSummaries.take(5)
-                val msg = if (notes.isEmpty()) "No permitted recent notifications on phone." else "Recent phone notifications:\n" + notes.joinToString("\n• ", prefix = "• ")
+                val entries = JarvisNotificationListener.capturedEntries.toList()
+                val msg = if (entries.isEmpty()) {
+                    "No permitted recent Gmail/WhatsApp notifications captured yet. Enable Notification Access for J.A.R.V.I.S. in Android Settings."
+                } else {
+                    ConnectBriefFormatter.formatBrief(entries)
+                }
                 mesh.sendCommandResponseOverWebSocket(cmd.commandId, true, msg)
             }
 
@@ -933,26 +954,85 @@ class JarvisDeviceAdminReceiver : DeviceAdminReceiver() {
     }
 }
 
+data class CapturedNotificationEntry(
+    val group: String, // "Gmail", "WhatsApp", "Messages", "Other"
+    val appLabel: String,
+    val title: String,
+    val text: String,
+    val timestampUtc: String
+)
+
 /**
- * Opt-in NotificationListenerService storing recent non-sensitive notification summaries in memory
- * so the owner can ask "Jarvis, mere phone par aayi important notifications batao."
+ * Pure, unit-testable formatter for the Auto-Connect Inbox Brief (Gmail, WhatsApp, Messages, Other).
+ * Strictly filters out OTPs, verification codes, passwords, CVV, and banking PINs.
+ */
+object ConnectBriefFormatter {
+    fun isSensitive(title: String, text: String): Boolean {
+        val combined = "$title $text".lowercase()
+        val blocked = listOf("otp", "one time password", "verification code", "password", "passcode", "cvv", "mpin", "upi pin", "auth code")
+        return blocked.any { combined.contains(it) }
+    }
+
+    fun classifyGroup(packageName: String): Pair<String, String> {
+        val pkg = packageName.lowercase()
+        return when {
+            pkg == "com.google.android.gm" -> "Gmail" to "Gmail"
+            pkg.contains("outlook") || pkg.contains("mail") -> "Gmail" to "Email"
+            pkg == "com.whatsapp" -> "WhatsApp" to "WhatsApp"
+            pkg == "com.whatsapp.w4b" -> "WhatsApp" to "WA Business"
+            pkg.contains("messaging") || pkg.contains("telegram") || pkg.contains("mms") -> "Messages" to "Messages"
+            else -> "Other" to packageName.substringAfterLast('.')
+        }
+    }
+
+    fun formatBrief(entries: List<CapturedNotificationEntry>, maxPerGroup: Int = 4): String {
+        if (entries.isEmpty()) return ""
+        val order = listOf("Gmail", "WhatsApp", "Messages", "Other")
+        val grouped = entries.groupBy { it.group }
+        val sb = StringBuilder()
+        sb.append("Inbox Brief (${entries.size} recent update(s)):\n")
+        for (grp in order) {
+            val items = grouped[grp].orEmpty().take(maxPerGroup)
+            if (items.isEmpty()) continue
+            sb.append("\n$grp (${grouped[grp]?.size ?: items.size}):\n")
+            for (item in items) {
+                val snippet = item.text.take(90)
+                sb.append("• ${item.title}")
+                if (snippet.isNotBlank()) sb.append(" — $snippet")
+                sb.append("\n")
+            }
+        }
+        return sb.toString().trim()
+    }
+}
+
+/**
+ * Opt-in NotificationListenerService storing recent non-sensitive Gmail, WhatsApp, and important
+ * notification summaries in memory for on-connect briefs & voice queries.
  */
 class JarvisNotificationListener : NotificationListenerService() {
     companion object {
         val recentSummaries = CopyOnWriteArrayList<String>()
+        val capturedEntries = CopyOnWriteArrayList<CapturedNotificationEntry>()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return
+        if (sbn.packageName == applicationContext.packageName) return
         val extras = sbn.notification.extras
-        val title = extras.getString("android.title") ?: return
-        val text = extras.getCharSequence("android.text")?.toString() ?: ""
-        // Never capture OTPs or password prompts
-        val combined = "$title $text".lowercase()
-        if (combined.contains("otp") || combined.contains("verification code") || combined.contains("password")) {
+        val title = extras.getString("android.title")?.trim() ?: return
+        val text = extras.getCharSequence("android.text")?.toString()?.trim() ?: ""
+        if (title.isBlank() || ConnectBriefFormatter.isSensitive(title, text)) {
             return
         }
-        val summary = "${sbn.packageName.substringAfterLast('.')}: $title — ${text.take(80)}"
+        val (group, appLabel) = ConnectBriefFormatter.classifyGroup(sbn.packageName)
+        val entry = CapturedNotificationEntry(group, appLabel, title, text.take(120), Instant.now().toString())
+        capturedEntries.add(0, entry)
+        while (capturedEntries.size > 30) {
+            capturedEntries.removeAt(capturedEntries.size - 1)
+        }
+
+        val summary = "$appLabel: $title — ${text.take(80)}"
         recentSummaries.add(0, summary)
         while (recentSummaries.size > 20) {
             recentSummaries.removeAt(recentSummaries.size - 1)

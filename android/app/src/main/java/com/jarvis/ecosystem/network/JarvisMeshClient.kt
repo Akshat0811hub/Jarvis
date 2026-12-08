@@ -767,6 +767,31 @@ class JarvisMeshClient(private val vault: SecureVault) {
         }
     }
 
+    fun sendConnectBriefOverWebSocket(briefText: String, itemCount: Int) {
+        val ws = webSocket ?: return
+        val laptop = vault.loadPairedLaptop() ?: return
+        val sid = sessionId ?: return
+        val key = sessionKey ?: return
+        if (vault.isLockdownActive() || briefText.isBlank()) return
+        runCatching {
+            val payload = JSONObject().apply {
+                put("summary", briefText)
+                put("itemCount", itemCount)
+                put("timestampUtc", Instant.now().toString())
+            }.toString()
+            val env = JarvisCryptoEngine.sealEnvelope(
+                senderDeviceId = vault.localIdentity.deviceId,
+                targetDeviceId = laptop.deviceId,
+                sessionId = sid,
+                messageType = "ConnectBrief",
+                plaintextJson = payload,
+                sessionKey = key,
+                senderSigningPrivatePkcs8 = vault.signingPrivatePkcs8
+            )
+            ws.send(envelopeToJson(env))
+        }
+    }
+
     fun disconnect() {
         manualDisconnect = true
         lastFailureReason = "Paused by owner"

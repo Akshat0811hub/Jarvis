@@ -103,6 +103,14 @@ public partial class MainWindow : Window
             RefreshHistory();
         });
         _meshServer.OnNotificationTimelineUpdated += _ => Dispatcher.BeginInvoke(RefreshNotificationTimeline);
+        _meshServer.OnPeerConnectBriefReceived += (deviceName, summary, count) => Dispatcher.BeginInvoke(() =>
+        {
+            CommandDeliveryStatus.Text = $"INBOX BRIEF ({count})";
+            AppendTranscript($"{deviceName.ToUpperInvariant()} INBOX", summary);
+            RemotePhoneResultText.Text = summary;
+            _aiEngine.SpeakAsync($"Phone connected. You have {count} recent inbox updates from Gmail and messages.");
+            RefreshHistory();
+        });
         _accessControl.OnLockdownTriggered += reason => Dispatcher.BeginInvoke(() =>
         {
             ApplyLockdownUi();
@@ -803,6 +811,7 @@ public partial class MainWindow : Window
     private async void BtnRingPhone_Click(object sender, RoutedEventArgs e) => await SendPhoneCommandAsync("device.ring", new());
     private async void BtnLockPhone_Click(object sender, RoutedEventArgs e) => await SendPhoneCommandAsync("device.lock", new());
     private async void BtnPhoneBattery_Click(object sender, RoutedEventArgs e) => await SendPhoneCommandAsync("system.battery", new());
+    private async void BtnPhoneInboxBrief_Click(object sender, RoutedEventArgs e) => await SendPhoneCommandAsync("notify.summaries", new());
 
     private async void BtnSendPhoneNotification_Click(object sender, RoutedEventArgs e)
     {

@@ -71,6 +71,7 @@ public sealed class JarvisMeshServer : IDisposable
     public event Action<DeviceLocationReport>? OnPeerLocationUpdated;
     public event Action<DeviceStatusSnapshot>? OnPeerStatusUpdated;
     public event Action<string, CommandResponse>? OnPeerCommandResponse;
+    public event Action<string, string, int>? OnPeerConnectBriefReceived;
     public event Action<NotificationDeliveryItem>? OnNotificationTimelineUpdated;
     public event Action<string>? OnServerLog;
 
@@ -522,6 +523,21 @@ public sealed class JarvisMeshServer : IDisposable
                     OnPeerCommandResponse?.Invoke(peer.DeviceName, peerResp);
                 }
                 return null; // No echo reply needed for a CommandResponse
+
+            case "ConnectBrief":
+                try
+                {
+                    using var briefDoc = JsonDocument.Parse(plaintextJson);
+                    string summary = briefDoc.RootElement.TryGetProperty("summary", out var sp) ? (sp.GetString() ?? "") : "";
+                    int itemCount = briefDoc.RootElement.TryGetProperty("itemCount", out var cp) ? cp.GetInt32() : 0;
+                    if (!string.IsNullOrWhiteSpace(summary))
+                    {
+                        _database.LogActivity(peer.DeviceName, "inbox.connect_brief", PermissionCategory.CategoryC_PersonalInformation, true, $"Auto-connect brief ({itemCount} update(s))");
+                        OnPeerConnectBriefReceived?.Invoke(peer.DeviceName, summary, itemCount);
+                    }
+                }
+                catch { }
+                return null;
 
             case "FileChunk":
                 responseType = "FileChunkAck";
