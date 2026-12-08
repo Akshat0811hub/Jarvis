@@ -99,7 +99,6 @@ public partial class MainWindow : Window
             CommandDeliveryStatus.Text = tag;
             AppendTranscript(deviceName.ToUpperInvariant(), $"[{tag}] {resp.Message}");
             RemotePhoneResultText.Text = $"[{tag}] {resp.Message}";
-            _aiEngine.SpeakAsync(resp.Message);
             RefreshNotificationTimeline();
             RefreshHistory();
         });
@@ -119,6 +118,17 @@ public partial class MainWindow : Window
         _pulseTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(90) };
         _pulseTimer.Tick += (_, _) => DrawDeviceBridgeLine();
         _pulseTimer.Start();
+
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible && WindowState != WindowState.Minimized) _pulseTimer.Start();
+            else _pulseTimer.Stop();
+        };
+        StateChanged += (_, _) =>
+        {
+            if (IsVisible && WindowState != WindowState.Minimized) _pulseTimer.Start();
+            else _pulseTimer.Stop();
+        };
 
         Closing += MainWindow_Closing;
         SourceInitialized += (_, _) => RegisterGlobalCommandBarHotkey();

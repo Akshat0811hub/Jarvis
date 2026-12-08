@@ -423,6 +423,48 @@ public sealed class JarvisEcosystemTests : IDisposable
     }
 
     [Fact]
+    public async Task RoutineApproval_PausesDependentSteps_AndResumesWithoutRepeatingCompletedWork()
+    {
+        var hub = new DailyAutomationHub(_secretStore, _database);
+        var routine = new RoutineDefinition(
+            Id: "approval_resume_test",
+            Name: "Approval Resume Test",
+            Description: "Tests pause on sensitive step and resume without re-running step 1",
+            Trigger: RoutineTriggerKind.Manual,
+            ScheduleSpec: null,
+            DeviceEventName: null,
+            ConditionExpr: null,
+            Steps:
+            [
+                new("Step 1: Battery", "system.battery", new(), IsSensitive: false),
+                new("Step 2: Lock", "device.lock", new(), IsSensitive: true),
+                new("Step 3: After Lock", "system.status", new(), IsSensitive: false)
+            ]);
+        hub.SaveRoutine(routine);
+
+        var executedActions = new List<string>();
+        Task<(bool Success, string Output)> Executor(RoutineStep s)
+        {
+            executedActions.Add(s.Action);
+            return Task.FromResult((true, $"Executed {s.Action}"));
+        }
+
+        // Initial run: executes Step 1, pauses at Step 2, and MUST pause dependent Step 3!
+        var pausedReport = await hub.ExecuteRoutineAsync(routine.Id, Executor, dryRun: false, sensitiveApproved: false);
+        Assert.Equal("PausedForApproval", pausedReport.Status);
+        Assert.Equal(1, pausedReport.PausedAtStepIndex);
+        Assert.Single(executedActions);
+        Assert.Equal("system.battery", executedActions[0]);
+        Assert.Contains("waiting for prior sensitive step approval", pausedReport.StepResults[2].Output);
+
+        // Resume after approval: MUST execute Step 2 and Step 3 WITHOUT repeating Step 1!
+        var resumed = await hub.ResumeApprovedRoutineRunAsync(pausedReport.RunId, Executor);
+        Assert.Equal("Completed", resumed.Status);
+        Assert.Equal(3, executedActions.Count);
+        Assert.Equal(["system.battery", "device.lock", "system.status"], executedActions);
+    }
+
+    [Fact]
     public async Task MeshServer_PowerResume_PrunesStaleStateAndPreservesQueuedAlerts()
     {
         var acl = new AccessControlEngine(_secretStore, _ => true);

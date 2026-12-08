@@ -20,7 +20,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import android.net.Uri
 import com.jarvis.ecosystem.service.JarvisConnectionService
 import com.jarvis.ecosystem.service.JarvisRuntime
 import com.jarvis.ecosystem.service.JarvisVoiceInteractionSession
@@ -37,6 +39,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private var tts: TextToSpeech? = null
     private var voiceLaunchCounter by mutableIntStateOf(0)
+    private var sharedTextPayload by mutableStateOf<String?>(null)
+    private var sharedImageUri by mutableStateOf<Uri?>(null)
 
     private var pendingVoiceResult: ((Result<String>) -> Unit)? = null
     private var pendingOwnerAuthCallback: ((Boolean) -> Unit)? = null
@@ -89,6 +93,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (isVoiceAssistIntent(intent)) {
             voiceLaunchCounter++
         }
+        captureShareIntent(intent)
 
         requestCorePermissions()
 
@@ -99,6 +104,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     meshClient = JarvisRuntime.meshClient,
                     locationEngine = JarvisRuntime.locationEngine,
                     voiceLaunchTrigger = voiceLaunchCounter,
+                    sharedTextFromIntent = sharedTextPayload,
+                    sharedImageUriFromIntent = sharedImageUri,
+                    onConsumeSharedPayload = {
+                        sharedTextPayload = null
+                        sharedImageUri = null
+                    },
                     onSpeak = { text ->
                         if (JarvisRuntime.vault.isSpeakResponsesEnabled()) {
                             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis-tts")
@@ -118,6 +129,25 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         setIntent(intent)
         if (isVoiceAssistIntent(intent)) {
             voiceLaunchCounter++
+        }
+        captureShareIntent(intent)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun captureShareIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val type = intent.type ?: return
+        if (type == "text/plain") {
+            intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }?.let {
+                sharedTextPayload = it
+            }
+        } else if (type.startsWith("image/")) {
+            val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            if (uri != null) sharedImageUri = uri
         }
     }
 

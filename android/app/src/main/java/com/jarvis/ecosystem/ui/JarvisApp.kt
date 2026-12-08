@@ -83,6 +83,9 @@ fun JarvisApp(
     meshClient: JarvisMeshClient,
     locationEngine: PhoneLocationEngine,
     voiceLaunchTrigger: Int = 0,
+    sharedTextFromIntent: String? = null,
+    sharedImageUriFromIntent: Uri? = null,
+    onConsumeSharedPayload: () -> Unit = {},
     onSpeak: (String) -> Unit,
     onStartVoiceInput: ((Result<String>) -> Unit) -> Unit,
     onVerifyLocalOwner: (String, (Boolean) -> Unit) -> Unit,
@@ -1198,6 +1201,92 @@ fun JarvisApp(
                                 }
                             }
                         }
+                        // POCKET-TO-DESK SHARE MENU HANDOFF & SCREENSHOT-TO-ACTION
+                        if (!sharedTextFromIntent.isNullOrBlank() || sharedImageUriFromIntent != null) {
+                            item {
+                                var shareResult by remember(sharedTextFromIntent, sharedImageUriFromIntent) { mutableStateOf("") }
+                                var extractedOcr by remember(sharedImageUriFromIntent) { mutableStateOf("") }
+                                ConsoleCard(if (sharedImageUriFromIntent != null) "Screenshot to Action (Shared Image)" else "Pocket-to-Desk Handoff (Shared Link/Note)") {
+                                    if (!sharedTextFromIntent.isNullOrBlank()) {
+                                        Text(sharedTextFromIntent.take(180), color = TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                                        Spacer(Modifier.height(8.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(
+                                                enabled = !lockdownActive,
+                                                onClick = {
+                                                    shareResult = "Sending to ${pairedLaptop?.deviceName ?: "laptop"}..."
+                                                    scope.launch {
+                                                        val req = CommandRequest(
+                                                            UUID.randomUUID().toString(),
+                                                            "handoff.send",
+                                                            mapOf("title" to "Share Sheet Handoff", "content" to sharedTextFromIntent)
+                                                        )
+                                                        meshClient.sendCommand(req)
+                                                            .onSuccess { resp ->
+                                                                shareResult = resp.message
+                                                                transcript = transcript + "JARVIS: [HANDOFF] ${resp.message}"
+                                                            }
+                                                            .onFailure { err -> shareResult = "Failed: ${err.message}" }
+                                                    }
+                                                },
+                                                modifier = Modifier.weight(1f)
+                                            ) { Text("Send to Laptop") }
+                                            OutlinedButton(onClick = { onConsumeSharedPayload() }) { Text("Dismiss") }
+                                        }
+                                    }
+                                    if (sharedImageUriFromIntent != null) {
+                                        Text("Shared screenshot ready for local Ollama Vision OCR & project note.", color = TextSecondary, fontSize = 12.sp)
+                                        Spacer(Modifier.height(8.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(
+                                                enabled = !lockdownActive,
+                                                onClick = {
+                                                    shareResult = "Extracting text locally via Ollama Vision..."
+                                                    scope.launch {
+                                                        val bmp = withContext(Dispatchers.IO) {
+                                                            runCatching {
+                                                                context.contentResolver.openInputStream(sharedImageUriFromIntent)?.use { BitmapFactory.decodeStream(it) }
+                                                            }.getOrNull()
+                                                        }
+                                                        if (bmp == null) {
+                                                            shareResult = "Could not decode shared screenshot."
+                                                        } else {
+                                                            commandInput = "Extract all visible error text and summarize the issue concisely."
+                                                            analyzeBitmapWithVision(bmp, "Shared Screenshot")
+                                                            extractedOcr = "Vision analysis dispatched to laptop (see Assistant Console below)."
+                                                            shareResult = extractedOcr
+                                                        }
+                                                    }
+                                                },
+                                                modifier = Modifier.weight(1f)
+                                            ) { Text("Analyze & OCR") }
+                                            OutlinedButton(
+                                                enabled = !lockdownActive,
+                                                onClick = {
+                                                    val noteContent = transcript.lastOrNull()?.removePrefix("JARVIS: ") ?: "Shared screenshot note"
+                                                    scope.launch {
+                                                        val req = CommandRequest(
+                                                            UUID.randomUUID().toString(),
+                                                            "files.create_note",
+                                                            mapOf("title" to "Screenshot_Action_${Instant.now().epochSecond}", "content" to noteContent)
+                                                        )
+                                                        meshClient.sendCommand(req)
+                                                            .onSuccess { resp -> shareResult = resp.message }
+                                                            .onFailure { err -> shareResult = "Note failed: ${err.message}" }
+                                                    }
+                                                }
+                                            ) { Text("Save Note") }
+                                            TextButton(onClick = { onConsumeSharedPayload() }) { Text("Close", color = TextSecondary) }
+                                        }
+                                    }
+                                    if (shareResult.isNotBlank()) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(shareResult, color = AccentTeal, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+
                         // SIGNATURE CENTERPIECE: PHONE <-> MULTI-LAPTOP DEVICE BRIDGE
                         item {
                             DeviceBridgeCard(

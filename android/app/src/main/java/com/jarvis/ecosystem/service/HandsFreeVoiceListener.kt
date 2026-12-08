@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Bundle
@@ -201,26 +200,12 @@ class HandsFreeVoiceListener(
     }
 
     /**
-     * Stage 2: Runs Android SpeechRecognizer once, muting notification chimes briefly
-     * so there is no annoying "tun-tun" sound.
+     * Stage 2: Runs Android SpeechRecognizer once without touching system notification volume.
+     * Relies on Stage 1 silent VAD to avoid idle restart chimes and releases the mic promptly.
      */
     private fun triggerSpeechCapture() {
         if (!isRunning || isPausedForTts || isRecognizerBusy) return
         isRecognizerBusy = true
-
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        val mutedNotif = runCatching {
-            audioManager?.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
-            true
-        }.getOrDefault(false)
-
-        mainHandler.postDelayed({
-            if (mutedNotif) {
-                runCatching {
-                    audioManager?.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0)
-                }
-            }
-        }, 350L)
 
         runCatching {
             if (recognizer == null) {

@@ -9,6 +9,7 @@ import com.jarvis.ecosystem.pairing.QrParseResult
 import com.jarvis.ecosystem.security.JarvisCryptoEngine
 import com.jarvis.ecosystem.security.OtaReleaseManifest
 import com.jarvis.ecosystem.security.OtaVerifier
+import com.jarvis.ecosystem.service.NotificationChannelRouter
 import com.jarvis.ecosystem.service.NotificationDeliveryPolicy
 import org.junit.Assert.*
 import org.junit.Test
@@ -246,6 +247,25 @@ class JarvisAndroidTests {
         assertEquals("files.delete", del.action)
         assertEquals(PermissionCategory.CategoryD_SensitiveActions, del.category)
         assertEquals("temp.txt", del.parameters["file"])
+    }
+
+    @Test
+    fun notificationChannelRouter_separatesSilentStatusResultsTapActionsAndUrgentAlerts() {
+        val status = NotificationChannelRouter.route("connection")
+        assertEquals(NotificationChannelRouter.CHANNEL_STATUS, status.channelId)
+        assertTrue(status.silent)
+
+        val result = NotificationChannelRouter.route("routine")
+        assertEquals(NotificationChannelRouter.CHANNEL_RESULTS, result.channelId)
+        assertTrue(result.silent)
+
+        val tap = NotificationChannelRouter.route("alert", isTapAction = true)
+        assertEquals(NotificationChannelRouter.CHANNEL_TAP_ACTIONS, tap.channelId)
+        assertTrue(tap.silent)
+
+        val urgent = NotificationChannelRouter.route("test")
+        assertEquals(NotificationChannelRouter.CHANNEL_URGENT_ALERTS, urgent.channelId)
+        assertFalse(urgent.silent)
     }
 
     @Test

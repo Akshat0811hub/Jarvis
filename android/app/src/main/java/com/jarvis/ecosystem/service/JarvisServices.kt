@@ -62,6 +62,35 @@ data class NotificationPermissionCheck(
 )
 
 /**
+ * Pure helper mapping notification purpose & category to one of 4 purpose-separated Android channels.
+ * Everyday results and tap-to-open actions default to silent; only opt-in urgent/watch alerts vibrate.
+ */
+object NotificationChannelRouter {
+    const val CHANNEL_STATUS = "jarvis_mesh_status"
+    const val CHANNEL_RESULTS = "jarvis_everyday_results"
+    const val CHANNEL_TAP_ACTIONS = "jarvis_tap_actions"
+    const val CHANNEL_URGENT_ALERTS = "jarvis_remote_alerts"
+
+    data class ChannelRoute(val channelId: String, val silent: Boolean, val priority: Int)
+
+    fun route(category: String?, isTapAction: Boolean = false): ChannelRoute {
+        if (isTapAction) {
+            return ChannelRoute(CHANNEL_TAP_ACTIONS, silent = true, priority = NotificationCompat.PRIORITY_DEFAULT)
+        }
+        return when (category?.trim()?.lowercase()) {
+            "status", "connection", "health" ->
+                ChannelRoute(CHANNEL_STATUS, silent = true, priority = NotificationCompat.PRIORITY_MIN)
+            "result", "routine", "info", "file", "file_received", "handoff" ->
+                ChannelRoute(CHANNEL_RESULTS, silent = true, priority = NotificationCompat.PRIORITY_LOW)
+            "urgent", "test", "battery", "build", "reminder", "alert" ->
+                ChannelRoute(CHANNEL_URGENT_ALERTS, silent = false, priority = NotificationCompat.PRIORITY_HIGH)
+            else ->
+                ChannelRoute(CHANNEL_RESULTS, silent = true, priority = NotificationCompat.PRIORITY_LOW)
+        }
+    }
+}
+
+/**
  * Pure helper so notification permission & expiry checks are unit-testable without Android framework mocks.
  */
 object NotificationDeliveryPolicy {
@@ -194,9 +223,12 @@ object JarvisRuntime {
  */
 class JarvisConnectionService : Service() {
     companion object {
-        const val CHANNEL_ID = "jarvis_mesh_status"
-        const val ALERTS_CHANNEL_ID = "jarvis_remote_alerts"
+        const val CHANNEL_ID = NotificationChannelRouter.CHANNEL_STATUS
+        const val RESULTS_CHANNEL_ID = NotificationChannelRouter.CHANNEL_RESULTS
+        const val TAP_ACTION_CHANNEL_ID = NotificationChannelRouter.CHANNEL_TAP_ACTIONS
+        const val ALERTS_CHANNEL_ID = NotificationChannelRouter.CHANNEL_URGENT_ALERTS
         const val NOTIF_ID = 1001
+        const val BLOCKER_NOTIF_ID = 1002
         const val ACTION_START_OR_SYNC = "com.jarvis.ecosystem.ACTION_START_OR_SYNC"
         const val ACTION_RECONNECT_NOW = "com.jarvis.ecosystem.ACTION_RECONNECT_NOW"
 
@@ -213,6 +245,9 @@ class JarvisConnectionService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val recentAlertIds: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
+    @Volatile private var lastPostedStatusSignature: String = ""
+    @Volatile private var lastBlockerKey: String = ""
+    @Volatile private var lastBlockerNotifiedAtMs: Long = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -273,9 +308,35 @@ class JarvisConnectionService : Service() {
     }
 
     private fun updateForegroundNotification(statusLine: String, detail: String?) {
+        val laptopName = JarvisRuntime.vault.loadPairedLaptop()?.deviceName ?: "No laptop paired"
+        val body = if (!detail.isNullOrBlank() && statusLine != "Connected via LAN" && statusLine != "Connected via Tailscale") {
+            "$statusLine • $detail"
+        } else {
+            "$statusLine • $laptopName"
+        }
+        // Only update the single stable silent notification when visible text actually changes
+        if (body == lastPostedStatusSignature) return
+        lastPostedStatusSignature = body
+
         runCatching {
             val nm = getSystemService(NotificationManager::class.java)
             nm?.notify(NOTIF_ID, buildStatusNotification(statusLine, detail))
+        }
+
+        // For persistent issues needing owner input (AuthRequired), post at most once per 15-minute cooldown
+        val state = JarvisRuntime.meshClient.currentState
+        if (state == ConnectionState.AuthRequired) {
+            val now = System.currentTimeMillis()
+            val key = "auth_required_${laptopName}"
+            if (key != lastBlockerKey || (now - lastBlockerNotifiedAtMs) > 15L * 60L * 1000L) {
+                lastBlockerKey = key
+                lastBlockerNotifiedAtMs = now
+                postTapActionNotification(
+                    "J.A.R.V.I.S. needs attention",
+                    "Session authentication failed for $laptopName. Tap to reconnect or re-pair.",
+                    null
+                )
+            }
         }
     }
 
@@ -299,24 +360,52 @@ class JarvisConnectionService : Service() {
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setContentIntent(pi)
             .setOngoing(true)
+            .setSilent(true)
             .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .build()
     }
 
     private fun createChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java) ?: return
-            nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "J.A.R.V.I.S. Connection Status", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Shows live encrypted connection status between OnePlus and Windows laptop."
-                }
-            )
-            nm.createNotificationChannel(
-                NotificationChannel(ALERTS_CHANNEL_ID, "J.A.R.V.I.S. Remote Actions & Alerts", NotificationManager.IMPORTANCE_HIGH).apply {
-                    description = "High-priority alerts from your Windows laptop (also mirrored to NoiseFit Endeavour Pro)."
-                    enableVibration(true)
-                }
-            )
+            // Safe upgrade migration: only create channels if missing so existing user preferences are preserved
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(CHANNEL_ID, "J.A.R.V.I.S. Connection Status", NotificationManager.IMPORTANCE_MIN).apply {
+                        description = "Silent persistent connection indicator between OnePlus and Windows laptop."
+                        setSound(null, null)
+                        enableVibration(false)
+                        setShowBadge(false)
+                    }
+                )
+            }
+            if (nm.getNotificationChannel(RESULTS_CHANNEL_ID) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(RESULTS_CHANNEL_ID, "J.A.R.V.I.S. Everyday Results", NotificationManager.IMPORTANCE_LOW).apply {
+                        description = "Silent everyday command confirmations, file transfers, and routine summaries."
+                        setSound(null, null)
+                        enableVibration(false)
+                    }
+                )
+            }
+            if (nm.getNotificationChannel(TAP_ACTION_CHANNEL_ID) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(TAP_ACTION_CHANNEL_ID, "J.A.R.V.I.S. Tap-to-Open Actions", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                        description = "Silent notifications for actions that need a tap when the phone is locked."
+                        setSound(null, null)
+                        enableVibration(false)
+                    }
+                )
+            }
+            if (nm.getNotificationChannel(ALERTS_CHANNEL_ID) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(ALERTS_CHANNEL_ID, "J.A.R.V.I.S. Urgent & Watch Alerts", NotificationManager.IMPORTANCE_HIGH).apply {
+                        description = "Opt-in urgent alerts mirrored to NoiseFit Endeavour Pro (battery, builds, reminders, test alerts)."
+                        enableVibration(true)
+                    }
+                )
+            }
         }
     }
 
@@ -555,13 +644,16 @@ class JarvisConnectionService : Service() {
             recentAlertIds.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
         }
 
+        val category = cmd.parameters["category"]
+        val route = NotificationChannelRouter.route(category, isTapAction = false)
+
         val runtimeOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         } else true
         val appEnabled = NotificationManagerCompat.from(this).areNotificationsEnabled()
         val channelEnabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
-            val ch = nm?.getNotificationChannel(ALERTS_CHANNEL_ID)
+            val ch = nm?.getNotificationChannel(route.channelId)
             ch == null || ch.importance != NotificationManager.IMPORTANCE_NONE
         } else true
 
@@ -591,12 +683,13 @@ class JarvisConnectionService : Service() {
                 openIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val notif = NotificationCompat.Builder(this, ALERTS_CHANNEL_ID)
+            val notif = NotificationCompat.Builder(this, route.channelId)
                 .setContentTitle(title)
                 .setContentText(msg)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(msg))
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setPriority(route.priority)
+                .setSilent(route.silent)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setContentIntent(pi)
@@ -636,11 +729,12 @@ class JarvisConnectionService : Service() {
         val perm = JarvisRuntime.checkNotificationPermission(this)
         if (!perm.allowed) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val builder = NotificationCompat.Builder(this, ALERTS_CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, TAP_ACTION_CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(body)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setSilent(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
         if (pi != null) builder.setContentIntent(pi)
@@ -709,11 +803,14 @@ class JarvisNotificationListener : NotificationListenerService() {
 }
 
 object PhoneRingController {
-    fun ringOnce(context: Context) {
+    fun ringOnce(context: Context, durationMs: Long = 6000L) {
         try {
             val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
             val ringtone = RingtoneManager.getRingtone(context, uri)
             ringtone?.play()
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                runCatching { ringtone?.stop() }
+            }, durationMs)
         } catch (_: Exception) { }
     }
 }

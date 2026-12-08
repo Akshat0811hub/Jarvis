@@ -18,12 +18,13 @@
       <span class="brand-dot" aria-hidden="true"></span>
       <div>
         <div class="brand-name">J.A.R.V.I.S.</div>
-        <div class="brand-sub">PRIVATE DEVICE CONSOLE • v2.3.0</div>
+        <div class="brand-sub" id="release-version-label">PRIVATE DEVICE CONSOLE • v2.6.0</div>
       </div>
     </div>
-    <nav class="topnav" aria-label="Primary navigation">
-      <a href="#bridge">Live Bridge</a>
-      <a href="#command-bar">Command Bar</a>
+    <button class="nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="primary-nav" aria-label="Toggle navigation menu">Menu</button>
+    <nav class="topnav" id="primary-nav" aria-label="Primary navigation">
+      <a href="#bridge">Bridge</a>
+      <a href="#command-bar">Commands</a>
       <a href="#routines">Routines</a>
       <a href="#setup">OnePlus &amp; Watch</a>
       <a href="#security">Security</a>
@@ -39,13 +40,13 @@
         <h1>OnePlus, Windows &amp; Endeavour Pro — locked in sync.</h1>
         <p class="lead">
           Service-owned encrypted WebSocket tunnel that stays connected while your OnePlus CPH2649 is locked in your pocket,
-          with verified phone-to-watch notification timelines, Hinglish voice commands, and zero cloud dependency.
+          with silent connection updates, purpose-separated Android channels, and zero cloud dependency.
         </p>
       </div>
 
-      <div class="card bridge-card" aria-label="Device Bridge Topology">
-        <div class="bridge-controls" role="group" aria-label="Simulate mesh connection state">
-          <span class="mono-label">BRIDGE STATE</span>
+      <div class="card bridge-card" aria-label="Interactive Demo: Device Bridge Topology">
+        <div class="bridge-controls" role="group" aria-label="Interactive Demo: Simulate mesh connection state">
+          <span class="mono-label">INTERACTIVE DEMO • BRIDGE STATE</span>
           <div class="pill-row">
             <button class="state-pill active" data-state="lan">Connected via LAN</button>
             <button class="state-pill" data-state="tailscale">Connected via Tailscale</button>

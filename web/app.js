@@ -140,3 +140,30 @@ document.querySelectorAll('[data-routine]').forEach(btn => {
 });
 
 renderSuggestions();
+
+// Compact mobile navigation toggle (320px / 390px viewports)
+const navToggle = document.getElementById('nav-toggle');
+const primaryNav = document.getElementById('primary-nav');
+if (navToggle && primaryNav) {
+  navToggle.addEventListener('click', () => {
+    const open = primaryNav.classList.toggle('open');
+    navToggle.setAttribute('aria-expanded', String(open));
+  });
+  primaryNav.querySelectorAll('a').forEach(link => {
+    link.addEventListener('click', () => {
+      primaryNav.classList.remove('open');
+      navToggle.setAttribute('aria-expanded', 'false');
+    });
+  });
+}
+
+// Pull displayed version dynamically from release metadata
+fetch('release.json')
+  .then(r => (r.ok ? r.json() : null))
+  .then(meta => {
+    const el = document.getElementById('release-version-label');
+    if (meta && meta.versionName && el) {
+      el.textContent = `PRIVATE DEVICE CONSOLE • v${meta.versionName} • INTERACTIVE DEMO`;
+    }
+  })
+  .catch(() => {});

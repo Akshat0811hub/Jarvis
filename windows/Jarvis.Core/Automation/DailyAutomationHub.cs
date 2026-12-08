@@ -43,7 +43,10 @@ public sealed record RoutineRunReport(
     string RoutineName,
     bool IsDryRun,
     DateTimeOffset StartedUtc,
-    List<RoutineStepResult> StepResults);
+    List<RoutineStepResult> StepResults,
+    string RunId = "",
+    string Status = "Completed", // Completed, PausedForApproval, Failed
+    int? PausedAtStepIndex = null);
 
 public sealed record HandoffItem(
     string TransferId,
@@ -108,6 +111,7 @@ public sealed record ExtractedTask(
 public sealed class DailyAutomationHub
 {
     private const string RoutinesKey = "jarvis_routines_v1";
+    private const string RoutineRunsKey = "jarvis_routine_runs_v1";
     private const string IntegrationsKey = "jarvis_integrations_v1";
     private const string QuietHoursKey = "jarvis_quiet_hours_v1";
     private const string FavoritesKey = "jarvis_command_favorites_v1";
@@ -117,6 +121,8 @@ public sealed class DailyAutomationHub
     private readonly JarvisDatabase _database;
 
     private readonly ConcurrentDictionary<string, RoutineDefinition> _routines = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, RoutineRunReport> _routineRuns = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateOnly> _lastScheduledRunDay = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, HandoffItem> _handoffs = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, InboxEntry> _inbox = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, IntegrationStatus> _integrations = new(StringComparer.OrdinalIgnoreCase);
@@ -271,10 +277,28 @@ public sealed class DailyAutomationHub
             }
         }
         catch { }
+
+        try
+        {
+            string? runsJson = _secretStore.LoadStringSecret(RoutineRunsKey);
+            if (!string.IsNullOrWhiteSpace(runsJson))
+            {
+                var savedRuns = JsonSerializer.Deserialize<List<RoutineRunReport>>(runsJson);
+                if (savedRuns is not null)
+                {
+                    foreach (var run in savedRuns)
+                        if (!string.IsNullOrWhiteSpace(run.RunId)) _routineRuns[run.RunId] = run;
+                }
+            }
+        }
+        catch { }
     }
 
     private void SaveRoutines() =>
         _secretStore.SaveStringSecret(RoutinesKey, JsonSerializer.Serialize(_routines.Values.ToList()));
+
+    private void SaveRoutineRuns() =>
+        _secretStore.SaveStringSecret(RoutineRunsKey, JsonSerializer.Serialize(_routineRuns.Values.OrderByDescending(r => r.StartedUtc).Take(30).ToList()));
 
     private void SaveIntegrations() =>
         _secretStore.SaveStringSecret(IntegrationsKey, JsonSerializer.Serialize(_integrations.Values.ToList()));
@@ -353,6 +377,12 @@ public sealed class DailyAutomationHub
         return new RoutineDefinition(id, title, $"Generated preview from: \"{p}\"", trigger, schedule, devEvent, null, steps);
     }
 
+    public IReadOnlyList<RoutineRunReport> GetRoutineRuns() =>
+        _routineRuns.Values.OrderByDescending(r => r.StartedUtc).Take(30).ToList();
+
+    public RoutineRunReport? GetRoutineRun(string runId) =>
+        _routineRuns.TryGetValue(runId, out var run) ? run : null;
+
     public async Task<RoutineRunReport> ExecuteRoutineAsync(
         string routineId,
         Func<RoutineStep, Task<(bool Success, string Output)>> executor,
@@ -362,8 +392,11 @@ public sealed class DailyAutomationHub
         if (!_routines.TryGetValue(routineId, out var routine))
             throw new KeyNotFoundException($"Routine '{routineId}' not found.");
 
+        string runId = $"run-{routine.Id}-{Guid.NewGuid().ToString("N")[..8]}";
         var results = new List<RoutineStepResult>();
         var started = DateTimeOffset.UtcNow;
+        string runStatus = "Completed";
+        int? pausedIndex = null;
 
         for (int i = 0; i < routine.Steps.Count; i++)
         {
@@ -375,21 +408,126 @@ public sealed class DailyAutomationHub
             }
             if (step.IsSensitive && !sensitiveApproved)
             {
-                string approvalId = $"approval-{routine.Id}-{i}";
+                string approvalId = $"approval-{runId}-{i}";
                 AddOrUpdateInbox(new InboxEntry(
                     approvalId, "Approval", "Windows",
                     $"Approve sensitive step: {step.Label}",
-                    $"Routine '{routine.Name}' paused before '{step.Action}'. Explicit approval required.",
+                    $"Routine '{routine.Name}' (run {runId}) paused before '{step.Action}'. Dependent steps paused until approved.",
                     "PendingApproval", DateTimeOffset.UtcNow, step.Action, step.Parameters));
                 results.Add(new(i + 1, step.Label, step.Action, false, true, "Paused: explicit approval required before sensitive action."));
-                continue;
+                // Pause all remaining dependent steps cleanly instead of running them out of order
+                for (int j = i + 1; j < routine.Steps.Count; j++)
+                {
+                    var dep = routine.Steps[j];
+                    results.Add(new(j + 1, dep.Label, dep.Action, false, false, "Paused: waiting for prior sensitive step approval."));
+                }
+                runStatus = "PausedForApproval";
+                pausedIndex = i;
+                break;
             }
 
             var (ok, output) = await executor(step);
             results.Add(new(i + 1, step.Label, step.Action, ok, false, output));
+            if (!ok) runStatus = "Failed";
         }
 
-        return new RoutineRunReport(routine.Id, routine.Name, dryRun, started, results);
+        var report = new RoutineRunReport(routine.Id, routine.Name, dryRun, started, results, runId, runStatus, pausedIndex);
+        if (!dryRun)
+        {
+            _routineRuns[runId] = report;
+            SaveRoutineRuns();
+        }
+        return report;
+    }
+
+    /// <summary>
+    /// Resumes a paused routine run from the approved step index WITHOUT repeating already-completed prior steps.
+    /// </summary>
+    public async Task<RoutineRunReport> ResumeApprovedRoutineRunAsync(
+        string runId,
+        Func<RoutineStep, Task<(bool Success, string Output)>> executor)
+    {
+        if (!_routineRuns.TryGetValue(runId, out var existing))
+            throw new KeyNotFoundException($"Routine run '{runId}' not found.");
+        if (existing.Status != "PausedForApproval" || existing.PausedAtStepIndex is null)
+            return existing;
+        if (!_routines.TryGetValue(existing.RoutineId, out var routine))
+            throw new KeyNotFoundException($"Routine '{existing.RoutineId}' not found.");
+
+        int startIdx = existing.PausedAtStepIndex.Value;
+        // Preserve already-completed steps strictly before startIdx
+        var results = existing.StepResults.Where(r => r.StepIndex - 1 < startIdx).ToList();
+        string runStatus = "Completed";
+        int? nextPaused = null;
+
+        for (int i = startIdx; i < routine.Steps.Count; i++)
+        {
+            var step = routine.Steps[i];
+            // Only the step being explicitly resumed is pre-approved; any later sensitive step pauses again
+            if (step.IsSensitive && i > startIdx)
+            {
+                string approvalId = $"approval-{runId}-{i}";
+                AddOrUpdateInbox(new InboxEntry(
+                    approvalId, "Approval", "Windows",
+                    $"Approve sensitive step: {step.Label}",
+                    $"Routine '{routine.Name}' (run {runId}) paused again before '{step.Action}'.",
+                    "PendingApproval", DateTimeOffset.UtcNow, step.Action, step.Parameters));
+                results.Add(new(i + 1, step.Label, step.Action, false, true, "Paused: explicit approval required before sensitive action."));
+                for (int j = i + 1; j < routine.Steps.Count; j++)
+                {
+                    var dep = routine.Steps[j];
+                    results.Add(new(j + 1, dep.Label, dep.Action, false, false, "Paused: waiting for prior sensitive step approval."));
+                }
+                runStatus = "PausedForApproval";
+                nextPaused = i;
+                break;
+            }
+
+            var (ok, output) = await executor(step);
+            results.Add(new(i + 1, step.Label, step.Action, ok, false, output));
+            if (!ok) runStatus = "Failed";
+        }
+
+        var updated = existing with { StepResults = results, Status = runStatus, PausedAtStepIndex = nextPaused };
+        _routineRuns[runId] = updated;
+        SaveRoutineRuns();
+        return updated;
+    }
+
+    public async Task<List<RoutineRunReport>> FireDeviceEventTriggerAsync(
+        string eventName,
+        Func<RoutineStep, Task<(bool Success, string Output)>> executor)
+    {
+        var reports = new List<RoutineRunReport>();
+        var matching = _routines.Values
+            .Where(r => r.Trigger == RoutineTriggerKind.DeviceEvent &&
+                        string.Equals(r.DeviceEventName, eventName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        foreach (var r in matching)
+        {
+            reports.Add(await ExecuteRoutineAsync(r.Id, executor));
+        }
+        return reports;
+    }
+
+    public async Task<List<RoutineRunReport>> CheckScheduledRoutinesAsync(
+        DateTimeOffset localNow,
+        Func<RoutineStep, Task<(bool Success, string Output)>> executor)
+    {
+        var reports = new List<RoutineRunReport>();
+        string hhmm = localNow.ToString("HH:mm");
+        var today = DateOnly.FromDateTime(localNow.DateTime);
+        var due = _routines.Values
+            .Where(r => r.Trigger == RoutineTriggerKind.Scheduled &&
+                        string.Equals(r.ScheduleSpec, hhmm, StringComparison.Ordinal))
+            .ToList();
+        foreach (var r in due)
+        {
+            if (_lastScheduledRunDay.TryGetValue(r.Id, out var lastDay) && lastDay == today) continue;
+            _lastScheduledRunDay[r.Id] = today;
+            reports.Add(await ExecuteRoutineAsync(r.Id, executor));
+        }
+        return reports;
     }
 
     // --- 3. HANDOFF (LINKS, FILES, SCREENSHOTS, NOTES WITH RESUMABLE PROGRESS & EXPIRY) ---
