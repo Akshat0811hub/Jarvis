@@ -281,6 +281,25 @@ fun JarvisApp(
         onSpeak("Emergency lockdown active.")
     }
 
+    fun restoreLockdownWithOwnerAuth() {
+        onVerifyLocalOwner("Verify your phone PIN, pattern, or fingerprint to unlock J.A.R.V.I.S. Emergency Lockdown") { verified ->
+            if (verified) {
+                meshClient.restoreAfterOwnerVerification()
+                lockdownActive = false
+                connectionState = ConnectionState.Reconnecting
+                JarvisConnectionService.start(context, JarvisConnectionService.ACTION_RECONNECT_NOW)
+                val msg = "[CONFIRMED] Owner verified. Emergency Lockdown unlocked — establishing fresh encrypted session."
+                transcript = transcript + "SECURITY: $msg"
+                logEvent("security.lockdown_restore", true, msg)
+                onSpeak("Emergency lockdown unlocked.")
+            } else {
+                val msg = "[DENIED] Owner verification cancelled or failed. Emergency Lockdown remains active."
+                transcript = transcript + "SECURITY: $msg"
+                logEvent("security.lockdown_restore", false, msg)
+            }
+        }
+    }
+
     fun executeResolvedIntent(intent: RoutedIntent) {
         if (intent.isEmergencyLockdown) {
             triggerLockdown("Voice/command lockdown")
@@ -637,8 +656,14 @@ fun JarvisApp(
                 },
                 actions = {
                     if (!isFirstTimePairing) {
-                        TextButton(onClick = { triggerLockdown("Top bar emergency button") }) {
-                            Text("LOCKDOWN", color = DangerRed, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        if (lockdownActive) {
+                            TextButton(onClick = { restoreLockdownWithOwnerAuth() }) {
+                                Text("UNLOCK", color = AccentTeal, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            }
+                        } else {
+                            TextButton(onClick = { triggerLockdown("Top bar emergency button") }) {
+                                Text("LOCKDOWN", color = DangerRed, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            }
                         }
                     }
                 }
@@ -1141,6 +1166,38 @@ fun JarvisApp(
                 // 5 PRIMARY BOTTOM TABS: Home, Control, Files, Find My, More
                 when (activeTab) {
                     MainTab.Home -> {
+                        if (lockdownActive) {
+                            item {
+                                Surface(
+                                    color = DangerRed.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.2.dp, DangerRed),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(Modifier.padding(14.dp)) {
+                                        Text(
+                                            "EMERGENCY LOCKDOWN ACTIVE",
+                                            color = DangerRed,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            "Remote commands, pairing, and auto-reconnect are blocked. Verify with your phone PIN or fingerprint to unlock.",
+                                            color = TextPrimary,
+                                            fontSize = 12.sp
+                                        )
+                                        Spacer(Modifier.height(10.dp))
+                                        Button(
+                                            onClick = { restoreLockdownWithOwnerAuth() },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text("Unlock Lockdown (PIN / Fingerprint)")
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         // SIGNATURE CENTERPIECE: PHONE <-> MULTI-LAPTOP DEVICE BRIDGE
                         item {
                             DeviceBridgeCard(
