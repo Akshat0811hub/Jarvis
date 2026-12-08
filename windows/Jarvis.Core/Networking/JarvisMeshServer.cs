@@ -748,19 +748,81 @@ public sealed class JarvisMeshServer : IDisposable
         }
     }
 
+    public async Task<NotificationDeliveryItem> QueueOrSendDraftToPhoneAsync(
+        string peerDeviceId,
+        string recipient,
+        string phone,
+        string app,
+        string tone,
+        string message,
+        int expiryMinutes = 30,
+        string? explicitDraftId = null)
+    {
+        string draftId = string.IsNullOrWhiteSpace(explicitDraftId) ? $"draft-{Guid.NewGuid():N}"[..16] : explicitDraftId.Trim();
+        if (_alertTimeline.TryGetValue(draftId, out var existing) && existing.Status is "Queued" or "Sent" or "Draft ready" or "Opened on phone")
+        {
+            return existing;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var expires = now.AddMinutes(Math.Clamp(expiryMinutes, 5, 180));
+        string title = $"Draft ({app}) → {recipient}";
+        var item = new NotificationDeliveryItem(
+            AlertId: draftId,
+            PeerDeviceId: peerDeviceId,
+            Title: title,
+            Message: message,
+            Category: $"comm.draft|{recipient}|{phone}|{app}|{tone}",
+            CreatedUtc: now,
+            ExpiresUtc: expires,
+            Status: "Queued",
+            StatusDetail: $"Draft queued until {expires.ToLocalTime():HH:mm:ss} (preserved across reconnect).");
+
+        _alertTimeline[draftId] = item;
+
+        if (_connectedSockets.TryGetValue(peerDeviceId, out var peerEntry) && peerEntry.Socket.State == WebSocketState.Open)
+        {
+            return await DispatchAlertNowAsync(item);
+        }
+
+        OnNotificationTimelineUpdated?.Invoke(item);
+        return item;
+    }
+
     private async Task<NotificationDeliveryItem> DispatchAlertNowAsync(NotificationDeliveryItem item)
     {
-        var cmd = new CommandRequest(
-            CommandId: item.AlertId,
-            Action: "notify.send",
-            Parameters: new Dictionary<string, string>
-            {
-                ["alertId"] = item.AlertId,
-                ["title"] = item.Title,
-                ["message"] = item.Message,
-                ["category"] = item.Category,
-                ["expiresAtUtc"] = item.ExpiresUtc.ToString("O")
-            });
+        CommandRequest cmd;
+        if (item.Category.StartsWith("comm.draft|", StringComparison.Ordinal))
+        {
+            var parts = item.Category.Split('|');
+            cmd = new CommandRequest(
+                CommandId: item.AlertId,
+                Action: "comm.draft",
+                Parameters: new Dictionary<string, string>
+                {
+                    ["draftId"] = item.AlertId,
+                    ["recipient"] = parts.Length > 1 ? parts[1] : "",
+                    ["phone"] = parts.Length > 2 ? parts[2] : "",
+                    ["app"] = parts.Length > 3 ? parts[3] : "WhatsApp",
+                    ["tone"] = parts.Length > 4 ? parts[4] : "Personal",
+                    ["message"] = item.Message,
+                    ["expiresAtUtc"] = item.ExpiresUtc.ToString("O")
+                });
+        }
+        else
+        {
+            cmd = new CommandRequest(
+                CommandId: item.AlertId,
+                Action: "notify.send",
+                Parameters: new Dictionary<string, string>
+                {
+                    ["alertId"] = item.AlertId,
+                    ["title"] = item.Title,
+                    ["message"] = item.Message,
+                    ["category"] = item.Category,
+                    ["expiresAtUtc"] = item.ExpiresUtc.ToString("O")
+                });
+        }
 
         bool sent = await SendCommandToPeerAsync(item.PeerDeviceId, cmd);
         var updated = sent

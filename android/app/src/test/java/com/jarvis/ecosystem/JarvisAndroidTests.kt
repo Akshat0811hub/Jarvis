@@ -9,8 +9,10 @@ import com.jarvis.ecosystem.pairing.QrParseResult
 import com.jarvis.ecosystem.security.JarvisCryptoEngine
 import com.jarvis.ecosystem.security.OtaReleaseManifest
 import com.jarvis.ecosystem.security.OtaVerifier
+import com.jarvis.ecosystem.service.DraftTone
 import com.jarvis.ecosystem.service.NotificationChannelRouter
 import com.jarvis.ecosystem.service.NotificationDeliveryPolicy
+import com.jarvis.ecosystem.service.SmartPhoneNumberNormalizer
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.Instant
@@ -266,6 +268,44 @@ class JarvisAndroidTests {
         val urgent = NotificationChannelRouter.route("test")
         assertEquals(NotificationChannelRouter.CHANNEL_URGENT_ALERTS, urgent.channelId)
         assertFalse(urgent.silent)
+    }
+
+    @Test
+    fun smartPhoneNormalizer_handlesIndianInternationalAndAmbiguousNumbers() {
+        val indian10 = SmartPhoneNumberNormalizer.normalize("9876543210")
+        assertEquals("+919876543210", indian10.normalizedE164)
+        assertEquals("3210", indian10.lastFour)
+        assertFalse(indian10.needsCountryCodeConfirmation)
+
+        val indianLeadingZero = SmartPhoneNumberNormalizer.normalize("098765 43210")
+        assertEquals("+919876543210", indianLeadingZero.normalizedE164)
+        assertFalse(indianLeadingZero.needsCountryCodeConfirmation)
+
+        val intl = SmartPhoneNumberNormalizer.normalize("+1 (415) 555-0199")
+        assertEquals("+14155550199", intl.normalizedE164)
+        assertFalse(intl.needsCountryCodeConfirmation)
+
+        val ambiguous = SmartPhoneNumberNormalizer.normalize("0044123456789")
+        assertTrue(ambiguous.needsCountryCodeConfirmation)
+
+        assertEquals("Hi, Main 15 min late ho jaunga", SmartPhoneNumberNormalizer.applyTone("main 15 min late ho jaunga", DraftTone.Work))
+    }
+
+    @Test
+    fun hinglishRouter_parsesVoiceToDraftRunningLateAndLaptopReturnReminder() {
+        val draft = HinglishCommandRouter.route("Office wale Rahul ko bol do main 15 minute late ho jaunga")
+        assertEquals("comm.draft", draft.action)
+        assertEquals("office wale rahul", draft.parameters["recipient"])
+        assertEquals("main 15 minute late ho jaunga", draft.parameters["message"])
+        assertEquals("WhatsApp", draft.parameters["app"])
+
+        val late = HinglishCommandRouter.route("Main late ho raha hoon 20 min")
+        assertEquals("comm.running_late", late.action)
+        assertEquals("20", late.parameters["minutes"])
+
+        val rem = HinglishCommandRouter.route("Remind me when I'm back at my laptop to send invoice")
+        assertEquals("reminder.laptop_return", rem.action)
+        assertTrue(rem.parameters["note"]!!.contains("invoice", ignoreCase = true))
     }
 
     @Test

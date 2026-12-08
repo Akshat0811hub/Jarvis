@@ -812,6 +812,47 @@ public partial class MainWindow : Window
         TxtPhoneNotifyMessage.Clear();
     }
 
+    private async void BtnSendReplyDraft_Click(object sender, RoutedEventArgs e)
+    {
+        if (_accessControl.IsLockdownActive)
+        {
+            RemotePhoneResultText.Text = "[BLOCKED] Emergency Lockdown is active. Restore access first.";
+            return;
+        }
+        var peer = _database.GetAllPairedDevices().FirstOrDefault(d => !d.IsRevoked && d.Platform == "Android");
+        if (peer is null)
+        {
+            RemotePhoneResultText.Text = "[UNPAIRED] No paired phone found.";
+            return;
+        }
+        string recipient = TxtReplyRecipient.Text.Trim();
+        string phone = TxtReplyPhone.Text.Trim();
+        string body = TxtReplyDraftBody.Text.Trim();
+        string app = (CmbReplyApp.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "WhatsApp";
+        if (string.IsNullOrWhiteSpace(recipient) && string.IsNullOrWhiteSpace(phone))
+        {
+            RemotePhoneResultText.Text = "Enter a recipient name/alias or phone number.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            RemotePhoneResultText.Text = "Enter a draft message to hand off to your phone.";
+            return;
+        }
+
+        var item = await _meshServer.QueueOrSendDraftToPhoneAsync(
+            peer.DeviceId,
+            string.IsNullOrWhiteSpace(recipient) ? phone : recipient,
+            phone,
+            app,
+            "Personal",
+            body,
+            expiryMinutes: 30);
+        RemotePhoneResultText.Text = $"[{item.Status.ToUpperInvariant()}] {item.StatusDetail}";
+        TxtReplyDraftBody.Clear();
+        RefreshNotificationTimeline();
+    }
+
     private async void BtnSendTestAlert_Click(object sender, RoutedEventArgs e)
     {
         string stamp = DateTime.Now.ToString("HH:mm:ss");

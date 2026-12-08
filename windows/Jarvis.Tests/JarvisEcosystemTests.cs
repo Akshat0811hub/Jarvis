@@ -465,6 +465,32 @@ public sealed class JarvisEcosystemTests : IDisposable
     }
 
     [Fact]
+    public async Task ReplyDesk_DraftHandoff_QueuesDeduplicatesAndCancelsCleanly()
+    {
+        var acl = new AccessControlEngine(_secretStore, _ => true);
+        var identity = new DeviceIdentityManager(_secretStore);
+        var detector = new HardwareDetector();
+        var auto = new DesktopAutomationEngine(acl, _database, detector);
+        var loc = new WindowsLocationService(identity.LocalIdentity.DeviceId, identity.LocalIdentity.DeviceName, _database, _secretStore);
+        var ai = new LocalAiEngine();
+        using var server = new JarvisMeshServer(identity, acl, _database, auto, loc, ai, port: 18445);
+
+        var queued = await server.QueueOrSendDraftToPhoneAsync(
+            "oneplus-13", "Office wale Rahul", "+919876543210", "WhatsApp", "Personal",
+            "Main 15 minute late ho jaunga", expiryMinutes: 30, explicitDraftId: "draft-rahul-1");
+        Assert.Equal("Queued", queued.Status);
+
+        var dup = await server.QueueOrSendDraftToPhoneAsync(
+            "oneplus-13", "Office wale Rahul", "+919876543210", "WhatsApp", "Personal",
+            "Main 15 minute late ho jaunga", expiryMinutes: 30, explicitDraftId: "draft-rahul-1");
+        Assert.Equal("draft-rahul-1", dup.AlertId);
+        Assert.Single(server.GetNotificationTimeline());
+
+        Assert.True(server.CancelQueuedNotification("draft-rahul-1"));
+        Assert.Equal("Cancelled", server.GetNotificationTimeline().First().Status);
+    }
+
+    [Fact]
     public async Task MeshServer_PowerResume_PrunesStaleStateAndPreservesQueuedAlerts()
     {
         var acl = new AccessControlEngine(_secretStore, _ => true);

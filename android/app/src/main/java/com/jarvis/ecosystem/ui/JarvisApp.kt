@@ -47,13 +47,19 @@ import com.jarvis.ecosystem.pairing.QrParseResult
 import com.jarvis.ecosystem.security.OtaReleaseManifest
 import com.jarvis.ecosystem.security.OtaVerifier
 import com.jarvis.ecosystem.security.SecureVault
+import com.jarvis.ecosystem.service.CallbackReminder
+import com.jarvis.ecosystem.service.CommunicationDraft
+import com.jarvis.ecosystem.service.DraftTone
 import com.jarvis.ecosystem.service.HandsFreeVoiceListener
 import com.jarvis.ecosystem.service.JarvisConnectionService
 import com.jarvis.ecosystem.service.JarvisDeviceAdminReceiver
 import com.jarvis.ecosystem.service.JarvisNotificationListener
 import com.jarvis.ecosystem.service.JarvisRuntime
+import com.jarvis.ecosystem.service.MessageAppChoice
 import com.jarvis.ecosystem.service.PhoneAssistantActions
 import com.jarvis.ecosystem.service.PhoneRingController
+import com.jarvis.ecosystem.service.SmartContactCandidate
+import com.jarvis.ecosystem.service.SmartPhoneNumberNormalizer
 import androidx.core.app.NotificationCompat
 import android.app.NotificationManager
 import com.jarvis.ecosystem.ui.theme.*
@@ -109,6 +115,18 @@ fun JarvisApp(
     val serviceRunning by JarvisRuntime.serviceRunning.collectAsState()
     val serviceFileIndex by JarvisRuntime.offlineFileIndex.collectAsState()
     val deliveryTimeline by JarvisRuntime.deliveryHistory.collectAsState()
+    val incomingDrafts by JarvisRuntime.incomingDrafts.collectAsState()
+    val reminders by JarvisRuntime.reminders.collectAsState()
+
+    // Signature Command-to-Draft & Smart Contact Chooser state
+    var activeDraft by remember { mutableStateOf<CommunicationDraft?>(null) }
+    var contactChoices by remember { mutableStateOf<List<SmartContactCandidate>>(emptyList()) }
+    var pendingDraftQuery by remember { mutableStateOf("") }
+    var draftStatusNote by remember { mutableStateOf("") }
+    var savedContactAliases by remember { mutableStateOf<Map<String, SmartContactCandidate>>(emptyMap()) }
+    var showRunningLateCard by remember { mutableStateOf(false) }
+    var runningLateMinutes by remember { mutableStateOf("15") }
+    var runningLateDestination by remember { mutableStateOf("") }
 
     var connectionState by remember { mutableStateOf(serviceConnState) }
     var lockdownActive by remember { mutableStateOf(vault.isLockdownActive()) }
@@ -303,7 +321,80 @@ fun JarvisApp(
         }
     }
 
+    fun openDraftComposer(recipientQuery: String, initialBody: String, preferredApp: MessageAppChoice = MessageAppChoice.WhatsApp) {
+        pendingDraftQuery = recipientQuery
+        val matches = PhoneAssistantActions.resolveContactCandidates(context, recipientQuery, savedContactAliases)
+        if (matches.size > 1) {
+            contactChoices = matches
+            activeDraft = CommunicationDraft(
+                draftId = "draft-${UUID.randomUUID().toString().take(8)}",
+                recipientName = recipientQuery,
+                recipientNumberE164 = "",
+                lastFour = "",
+                app = preferredApp,
+                tone = DraftTone.Personal,
+                body = initialBody,
+                status = "Choose contact"
+            )
+            draftStatusNote = "Found ${matches.size} contacts matching '$recipientQuery'. Select one below:"
+        } else {
+            contactChoices = emptyList()
+            val single = matches.firstOrNull()
+            val norm = single?.let { SmartPhoneNumberNormalizer.normalize(it.normalizedE164) }
+            activeDraft = CommunicationDraft(
+                draftId = "draft-${UUID.randomUUID().toString().take(8)}",
+                recipientName = single?.displayName ?: recipientQuery.ifBlank { "Recipient" },
+                recipientNumberE164 = single?.normalizedE164 ?: "",
+                lastFour = single?.lastFour ?: "",
+                app = single?.preferredApp ?: preferredApp,
+                tone = DraftTone.Personal,
+                body = initialBody,
+                status = "Draft ready",
+                needsCountryCode = norm?.needsCountryCodeConfirmation == true
+            )
+            draftStatusNote = if (single != null) "Draft ready for ${single.displayName} (${single.phoneLabel} ••••${single.lastFour})."
+            else "No exact contact match for '$recipientQuery' — enter number or grant Contacts permission."
+        }
+    }
+
     fun executeResolvedIntent(intent: RoutedIntent) {
+        if (intent.action == "comm.draft") {
+            val rec = intent.parameters["recipient"] ?: ""
+            val body = intent.parameters["message"] ?: ""
+            val app = when (intent.parameters["app"]?.lowercase()) {
+                "whatsapp business" -> MessageAppChoice.WhatsAppBusiness
+                "sms" -> MessageAppChoice.SMS
+                else -> MessageAppChoice.WhatsApp
+            }
+            openDraftComposer(rec, body, app)
+            commandStatusLabel = "DRAFT READY"
+            transcript = transcript + "JARVIS: Prepared ${app.label} draft for '$rec'."
+            return
+        }
+        if (intent.action == "comm.running_late") {
+            runningLateMinutes = intent.parameters["minutes"] ?: "15"
+            showRunningLateCard = true
+            commandStatusLabel = "RUNNING LATE"
+            transcript = transcript + "JARVIS: Choose who to notify about running $runningLateMinutes min late."
+            return
+        }
+        if (intent.action == "reminder.laptop_return") {
+            val note = intent.parameters["note"] ?: "Follow up at laptop"
+            JarvisRuntime.addOrUpdateReminder(
+                CallbackReminder(
+                    id = "rem-${UUID.randomUUID().toString().take(8)}",
+                    contactName = "Laptop Return",
+                    phoneE164 = "",
+                    note = note,
+                    triggerKind = "Back at my laptop",
+                    dueAtEpochMs = null,
+                    triggerOnLaptopReconnect = true
+                )
+            )
+            commandStatusLabel = "REMINDER SAVED"
+            transcript = transcript + "JARVIS: Will remind you once when you're back at your laptop: \"$note\"."
+            return
+        }
         if (intent.isEmergencyLockdown) {
             triggerLockdown("Voice/command lockdown")
             return
@@ -1201,6 +1292,229 @@ fun JarvisApp(
                                 }
                             }
                         }
+                        // ANDROID PEOPLE: "CALL OR MESSAGE SOMEONE" + FAVORITES + NEEDS ATTENTION + SIGNATURE DRAFT CARD
+                        item {
+                            ConsoleCard("Call or message someone") {
+                                val favoriteNames = listOf("Mummy", "Office wale Rahul", "Papa", "Bhai")
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(favoriteNames) { fav ->
+                                        OutlinedButton(
+                                            onClick = { openDraftComposer(fav, "") },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) { Text(fav, fontSize = 12.sp) }
+                                    }
+                                    item {
+                                        Button(
+                                            onClick = { showRunningLateCard = !showRunningLateCard },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) { Text("Running Late", fontSize = 12.sp) }
+                                    }
+                                }
+
+                                // "Main late ho raha hoon" quick flow
+                                if (showRunningLateCard) {
+                                    Spacer(Modifier.height(10.dp))
+                                    Surface(
+                                        color = CanvasBlack,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, AccentTeal),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(Modifier.padding(12.dp)) {
+                                            Text("Main late ho raha hoon", color = AccentTeal, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            Spacer(Modifier.height(6.dp))
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                OutlinedTextField(
+                                                    value = runningLateMinutes,
+                                                    onValueChange = { runningLateMinutes = it.filter { c -> c.isDigit() }.take(3) },
+                                                    label = { Text("ETA (min)") },
+                                                    singleLine = true,
+                                                    modifier = Modifier.weight(0.4f)
+                                                )
+                                                OutlinedTextField(
+                                                    value = runningLateDestination,
+                                                    onValueChange = { runningLateDestination = it },
+                                                    label = { Text("Person or place") },
+                                                    singleLine = true,
+                                                    modifier = Modifier.weight(0.6f)
+                                                )
+                                            }
+                                            Spacer(Modifier.height(8.dp))
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Button(
+                                                    onClick = {
+                                                        val eta = runningLateMinutes.ifBlank { "15" }
+                                                        val target = runningLateDestination.ifBlank { "Office wale Rahul" }
+                                                        showRunningLateCard = false
+                                                        openDraftComposer(target, "Main $eta minute late ho jaunga, on my way.")
+                                                    },
+                                                    modifier = Modifier.weight(1f)
+                                                ) { Text("Prepare Draft") }
+                                                OutlinedButton(onClick = {
+                                                    if (runningLateDestination.isNotBlank()) {
+                                                        PhoneAssistantActions.navigateTo(context, runningLateDestination)
+                                                    }
+                                                }) { Text("Open Route") }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Signature Command-to-Draft / Contact Chooser Card
+                                val draft = activeDraft
+                                if (draft != null) {
+                                    Spacer(Modifier.height(10.dp))
+                                    Surface(
+                                        color = ElevatedSurface,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.2.dp, if (draft.status == "Opened on phone") ConfirmedMint else AccentTeal),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(Modifier.padding(12.dp)) {
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                Text(
+                                                    "${draft.recipientName}${if (draft.lastFour.isNotBlank()) " ••••${draft.lastFour}" else ""}",
+                                                    color = TextPrimary,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 14.sp
+                                                )
+                                                Text(
+                                                    draft.status.uppercase(),
+                                                    color = if (draft.status == "Opened on phone") ConfirmedMint else if (draft.status == "Failed") DangerRed else AccentTeal,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                            if (draftStatusNote.isNotBlank()) {
+                                                Text(draftStatusNote, color = TextSecondary, fontSize = 11.5.sp, modifier = Modifier.padding(top = 3.dp))
+                                            }
+
+                                            // Contact Chooser when ambiguous
+                                            if (contactChoices.isNotEmpty()) {
+                                                Spacer(Modifier.height(6.dp))
+                                                contactChoices.take(4).forEach { cand ->
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            contactChoices = emptyList()
+                                                            val chosen = cand.copy(preferredApp = draft.app)
+                                                            if (pendingDraftQuery.isNotBlank()) {
+                                                                savedContactAliases = savedContactAliases + (pendingDraftQuery.lowercase() to chosen)
+                                                            }
+                                                            activeDraft = draft.copy(
+                                                                recipientName = cand.displayName,
+                                                                recipientNumberE164 = cand.normalizedE164,
+                                                                lastFour = cand.lastFour,
+                                                                status = "Draft ready"
+                                                            )
+                                                            draftStatusNote = "Selected ${cand.displayName} (${cand.phoneLabel} ••••${cand.lastFour})."
+                                                        },
+                                                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                                                    ) {
+                                                        Text("${cand.displayName} • ${cand.phoneLabel} ••••${cand.lastFour}", fontSize = 12.sp)
+                                                    }
+                                                }
+                                            }
+
+                                            Spacer(Modifier.height(8.dp))
+                                            // App selector: WhatsApp / WA Business / SMS
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                MessageAppChoice.entries.forEach { choice ->
+                                                    val sel = draft.app == choice
+                                                    if (sel) {
+                                                        Button(
+                                                            onClick = { activeDraft = draft.copy(app = choice) },
+                                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                            modifier = Modifier.weight(1f)
+                                                        ) { Text(choice.label, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                                    } else {
+                                                        OutlinedButton(
+                                                            onClick = { activeDraft = draft.copy(app = choice) },
+                                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                            modifier = Modifier.weight(1f)
+                                                        ) { Text(choice.label, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                                    }
+                                                }
+                                            }
+                                            Spacer(Modifier.height(6.dp))
+                                            if (draft.recipientNumberE164.isBlank() || draft.needsCountryCode) {
+                                                OutlinedTextField(
+                                                    value = draft.recipientNumberE164,
+                                                    onValueChange = { activeDraft = draft.copy(recipientNumberE164 = it, needsCountryCode = false) },
+                                                    label = { Text("Phone number (+91...)") },
+                                                    singleLine = true,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                                Spacer(Modifier.height(6.dp))
+                                            }
+                                            OutlinedTextField(
+                                                value = draft.body,
+                                                onValueChange = { activeDraft = draft.copy(body = it, status = "Draft ready") },
+                                                label = { Text("Editable ${draft.app.label} draft (${draft.tone.label})") },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            Spacer(Modifier.height(8.dp))
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Button(
+                                                    onClick = {
+                                                        val (st, msg) = PhoneAssistantActions.openMessageDraft(context, draft)
+                                                        activeDraft = draft.copy(status = st)
+                                                        draftStatusNote = msg
+                                                        if (st == "Opened on phone") JarvisRuntime.removeDraft(draft.draftId)
+                                                    },
+                                                    modifier = Modifier.weight(1f)
+                                                ) { Text("Open ${draft.app.label}", fontSize = 11.5.sp, maxLines = 1) }
+                                                OutlinedButton(onClick = {
+                                                    val nextTone = if (draft.tone == DraftTone.Personal) DraftTone.Work else DraftTone.Personal
+                                                    activeDraft = draft.copy(tone = nextTone)
+                                                }) { Text(draft.tone.label, fontSize = 11.sp) }
+                                                if (draft.recipientNumberE164.isNotBlank()) {
+                                                    OutlinedButton(onClick = {
+                                                        PhoneAssistantActions.openSystemDialer(context, draft.recipientName, draft.recipientNumberE164)
+                                                    }) { Text("Call", fontSize = 11.sp) }
+                                                }
+                                                TextButton(onClick = { activeDraft = null; contactChoices = emptyList() }) {
+                                                    Text("×", color = TextSecondary, fontSize = 14.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Needs Attention: Windows Reply Desk drafts & Callbacks/Follow-ups
+                                val activeReminders = reminders.filter { !it.done }
+                                if (incomingDrafts.isNotEmpty() || activeReminders.isNotEmpty()) {
+                                    Spacer(Modifier.height(10.dp))
+                                    Text("Needs attention", color = WarningAmber, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    incomingDrafts.take(3).forEach { d ->
+                                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text("Draft → ${d.recipientName} (${d.app.label})", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                                Text(d.body.take(60), color = TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            TextButton(onClick = { activeDraft = d; draftStatusNote = "From ${d.sourceDevice}" }) {
+                                                Text("Open", color = AccentTeal, fontSize = 12.sp)
+                                            }
+                                        }
+                                    }
+                                    activeReminders.take(3).forEach { rem ->
+                                        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                            Text("${rem.contactName} • ${rem.triggerKind}", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                            Text(rem.note, color = TextSecondary, fontSize = 11.sp)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                if (rem.phoneE164.isNotBlank()) {
+                                                    TextButton(onClick = { PhoneAssistantActions.openSystemDialer(context, rem.contactName, rem.phoneE164) }) { Text("Call back", color = AccentTeal, fontSize = 11.sp) }
+                                                }
+                                                TextButton(onClick = { openDraftComposer(rem.contactName, rem.note) }) { Text("Message", color = AccentTeal, fontSize = 11.sp) }
+                                                TextButton(onClick = { JarvisRuntime.snoozeReminder(rem.id, 30) }) { Text("Snooze", color = WarningAmber, fontSize = 11.sp) }
+                                                TextButton(onClick = { JarvisRuntime.markReminderDone(rem.id) }) { Text("Done", color = ConfirmedMint, fontSize = 11.sp) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         // POCKET-TO-DESK SHARE MENU HANDOFF & SCREENSHOT-TO-ACTION
                         if (!sharedTextFromIntent.isNullOrBlank() || sharedImageUriFromIntent != null) {
                             item {

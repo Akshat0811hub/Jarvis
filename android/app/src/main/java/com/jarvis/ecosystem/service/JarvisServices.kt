@@ -156,6 +156,48 @@ object JarvisRuntime {
     private val _deliveryHistory = MutableStateFlow<List<NotificationDeliveryRecord>>(emptyList())
     val deliveryHistory: StateFlow<List<NotificationDeliveryRecord>> = _deliveryHistory.asStateFlow()
 
+    private val _incomingDrafts = MutableStateFlow<List<CommunicationDraft>>(emptyList())
+    val incomingDrafts: StateFlow<List<CommunicationDraft>> = _incomingDrafts.asStateFlow()
+
+    private val _reminders = MutableStateFlow<List<CallbackReminder>>(emptyList())
+    val reminders: StateFlow<List<CallbackReminder>> = _reminders.asStateFlow()
+
+    fun upsertDraft(draft: CommunicationDraft) {
+        val current = _incomingDrafts.value.filterNot { it.draftId == draft.draftId }
+        _incomingDrafts.value = (listOf(draft) + current).take(25)
+    }
+
+    fun removeDraft(draftId: String) {
+        _incomingDrafts.value = _incomingDrafts.value.filterNot { it.draftId == draftId }
+    }
+
+    fun addOrUpdateReminder(reminder: CallbackReminder) {
+        val current = _reminders.value.filterNot { it.id == reminder.id }
+        _reminders.value = (listOf(reminder) + current).take(30)
+    }
+
+    fun markReminderDone(id: String) {
+        _reminders.value = _reminders.value.map { if (it.id == id) it.copy(done = true) else it }
+    }
+
+    fun snoozeReminder(id: String, addMinutes: Int = 30) {
+        val nextDue = System.currentTimeMillis() + addMinutes * 60_000L
+        _reminders.value = _reminders.value.map {
+            if (it.id == id) it.copy(dueAtEpochMs = nextDue, triggerKind = "Snoozed +${addMinutes}m", deliveredOnce = false)
+            else it
+        }
+    }
+
+    internal fun triggerLaptopReturnRemindersIfAny(onDeliver: (CallbackReminder) -> Unit) {
+        val pending = _reminders.value.filter { it.triggerOnLaptopReconnect && !it.deliveredOnce && !it.done }
+        if (pending.isEmpty()) return
+        _reminders.value = _reminders.value.map {
+            if (it.triggerOnLaptopReconnect && !it.deliveredOnce && !it.done) it.copy(deliveredOnce = true)
+            else it
+        }
+        pending.forEach(onDeliver)
+    }
+
     fun ensureInitialized(context: Context) {
         if (initialized) return
         synchronized(this) {
@@ -260,6 +302,15 @@ class JarvisConnectionService : Service() {
         mesh.onConnectionStateChanged = { state ->
             JarvisRuntime.publishState(state)
             updateForegroundNotification(mesh.displayStatusLabel(), mesh.lastFailureReason)
+            if (state == ConnectionState.ConnectedLocally || state == ConnectionState.ConnectedRemotely) {
+                JarvisRuntime.triggerLaptopReturnRemindersIfAny { rem ->
+                    postTapActionNotification(
+                        "Back at your laptop — Reminder",
+                        "${rem.contactName}: ${rem.note}",
+                        null
+                    )
+                }
+            }
         }
         mesh.onOfflineFileIndexUpdated = { snap ->
             JarvisRuntime.publishFileIndex(snap)
@@ -518,6 +569,10 @@ class JarvisConnectionService : Service() {
                 handleNotifySend(cmd)
             }
 
+            "comm.draft" -> {
+                handleIncomingWindowsDraft(cmd)
+            }
+
             "call.answer" -> {
                 val (ok, msg) = PhoneAssistantActions.answerIncomingCall(applicationContext)
                 mesh.sendCommandResponseOverWebSocket(cmd.commandId, ok, msg)
@@ -618,6 +673,109 @@ class JarvisConnectionService : Service() {
             else -> {
                 mesh.sendCommandResponseOverWebSocket(cmd.commandId, false, "Phone does not support action '${cmd.action}'.")
             }
+        }
+    }
+
+    private fun handleIncomingWindowsDraft(cmd: CommandRequest) {
+        val mesh = JarvisRuntime.meshClient
+        val draftId = cmd.parameters["draftId"]?.ifBlank { null } ?: cmd.commandId
+        val recipientQuery = cmd.parameters["recipient"]?.trim().orEmpty()
+        val explicitPhone = cmd.parameters["phone"]?.trim().orEmpty()
+        val body = cmd.parameters["message"]?.trim().orEmpty()
+        val appStr = cmd.parameters["app"]?.trim().orEmpty()
+        val toneStr = cmd.parameters["tone"]?.trim().orEmpty()
+        val expiresAtUtc = cmd.parameters["expiresAtUtc"]
+
+        if (!expiresAtUtc.isNullOrBlank()) {
+            val expMs = runCatching { Instant.parse(expiresAtUtc).toEpochMilli() }.getOrNull()
+            if (expMs != null && System.currentTimeMillis() > expMs) {
+                mesh.sendCommandResponseOverWebSocket(cmd.commandId, false, "[Expired] Draft '$draftId' expired before arrival.")
+                return
+            }
+        }
+
+        val appChoice = when (appStr.lowercase()) {
+            "whatsapp business", "wa business" -> MessageAppChoice.WhatsAppBusiness
+            "sms" -> MessageAppChoice.SMS
+            else -> MessageAppChoice.WhatsApp
+        }
+        val toneChoice = if (toneStr.equals("work", ignoreCase = true)) DraftTone.Work else DraftTone.Personal
+
+        val lookupTarget = explicitPhone.ifBlank { recipientQuery }
+        val candidates = PhoneAssistantActions.resolveContactCandidates(applicationContext, lookupTarget)
+        val selected = candidates.singleOrNull()
+        val norm = if (selected != null) {
+            SmartPhoneNumberNormalizer.normalize(selected.normalizedE164)
+        } else if (explicitPhone.isNotBlank()) {
+            SmartPhoneNumberNormalizer.normalize(explicitPhone)
+        } else null
+
+        val draft = CommunicationDraft(
+            draftId = draftId,
+            recipientName = selected?.displayName ?: recipientQuery.ifBlank { "Choose contact" },
+            recipientNumberE164 = norm?.normalizedE164 ?: "",
+            lastFour = norm?.lastFour ?: "",
+            app = appChoice,
+            tone = toneChoice,
+            body = body,
+            status = "Draft ready",
+            sourceDevice = "Windows Reply Desk",
+            expiresAtUtc = expiresAtUtc,
+            needsCountryCode = norm?.needsCountryCodeConfirmation == true
+        )
+        JarvisRuntime.upsertDraft(draft)
+
+        if (!isScreenLocked() && selected != null && !draft.needsCountryCode) {
+            val (st, msg) = PhoneAssistantActions.openMessageDraft(applicationContext, draft)
+            JarvisRuntime.upsertDraft(draft.copy(status = st))
+            mesh.sendCommandResponseOverWebSocket(cmd.commandId, st == "Opened on phone", "[$st] $msg")
+            return
+        }
+
+        // Screen is locked or contact needs confirmation -> post ONE discreet Open Draft notification
+        // with VISIBILITY_PRIVATE so sensitive message text stays hidden on lock screen & wrist!
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            this,
+            draftId.hashCode(),
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val publicNotif = NotificationCompat.Builder(this, TAP_ACTION_CHANNEL_ID)
+            .setContentTitle("J.A.R.V.I.S. Draft Ready")
+            .setContentText("Unlock phone to review and open draft.")
+            .setSmallIcon(android.R.drawable.ic_dialog_email)
+            .setSilent(true)
+            .build()
+        val privateNotif = NotificationCompat.Builder(this, TAP_ACTION_CHANNEL_ID)
+            .setContentTitle("Open ${appChoice.label} draft for ${draft.recipientName}")
+            .setContentText("Tap to review draft in J.A.R.V.I.S.")
+            .setSmallIcon(android.R.drawable.ic_dialog_email)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setSilent(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotif)
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .build()
+
+        val perm = JarvisRuntime.checkNotificationPermission(this)
+        if (perm.allowed) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(4000 + (draftId.hashCode() and 0x0FFF), privateNotif)
+            mesh.sendCommandResponseOverWebSocket(
+                cmd.commandId,
+                true,
+                "[Draft ready] Discreet 'Open draft' notification posted on locked phone for ${draft.recipientName}."
+            )
+        } else {
+            mesh.sendCommandResponseOverWebSocket(
+                cmd.commandId,
+                false,
+                "[Permission blocked] Saved draft on phone, but Android notification permission is blocked."
+            )
         }
     }
 

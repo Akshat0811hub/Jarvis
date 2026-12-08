@@ -343,6 +343,48 @@
                             </StackPanel>
                         </Border>
 
+                        <!-- WINDOWS REPLY DESK (HANDOFF EDITABLE DRAFT TO PHONE) -->
+                        <Border Style="{StaticResource ConsoleCard}">
+                            <StackPanel>
+                                <TextBlock Text="Reply Desk — Send WhatsApp / SMS Draft to OnePlus" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource AccentTealBrush}" Margin="0,0,0,4"/>
+                                <TextBlock Text="Type a Hinglish or English reply here. If your phone is locked, JARVIS posts one discreet 'Open draft' notice (message hidden on lock screen &amp; watch) and preserves unsent drafts across reconnects." FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="10"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="10"/>
+                                        <ColumnDefinition Width="150"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Recipient / Alias (e.g., Office wale Rahul)" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                        <TextBox x:Name="TxtReplyRecipient" Background="#0D0F14" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}" Padding="9,7"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Optional Phone (+91...)" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                        <TextBox x:Name="TxtReplyPhone" Background="#0D0F14" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}" Padding="9,7"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="4">
+                                        <TextBlock Text="Messaging App" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                        <ComboBox x:Name="CmbReplyApp" SelectedIndex="0" Background="#1D2330" Foreground="#0D0F14" Padding="8,6">
+                                            <ComboBoxItem Content="WhatsApp"/>
+                                            <ComboBoxItem Content="WhatsApp Business"/>
+                                            <ComboBoxItem Content="SMS"/>
+                                        </ComboBox>
+                                    </StackPanel>
+                                </Grid>
+                                <TextBlock Text="Editable Draft Message:" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="TxtReplyDraftBody" Background="#0D0F14" Foreground="{StaticResource TextPrimaryBrush}" BorderBrush="{StaticResource BorderBrush}" Padding="10,8"/>
+                                    <Button Grid.Column="1" Content="Send Draft to Phone" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" Click="BtnSendReplyDraft_Click"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
                         <!-- Notification Delivery Timeline -->
                         <Border Style="{StaticResource ConsoleCard}">
                             <StackPanel>

@@ -173,6 +173,19 @@
                 <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
             </intent-filter>
         </receiver>
+        <!-- Home-screen Favorites Widget (Call, Message, Remind me) -->
+        <receiver
+            android:name=".service.JarvisFavoritesWidgetProvider"
+            android:exported="true"
+            android:label="J.A.R.V.I.S. People">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/jarvis_favorites_widget_info" />
+        </receiver>
+
         <!-- Official FileProvider for SHA-256 verified private OTA self-updates from your own laptop -->
         <provider
             android:name="androidx.core.content.FileProvider"

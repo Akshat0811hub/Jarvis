@@ -4,14 +4,15 @@
              StartupUri="MainWindow.xaml"
              ShutdownMode="OnExplicitShutdown">
     <Application.Resources>
-        <!-- Project J.A.R.V.I.S. Private Console Design Tokens -->
-        <Color x:Key="CanvasColor">#0B1016</Color>
-        <Color x:Key="SurfaceColor">#121B25</Color>
-        <Color x:Key="SurfaceElevatedColor">#182433</Color>
-        <Color x:Key="BorderColor">#223244</Color>
-        <Color x:Key="AccentTealColor">#55E6C1</Color>
-        <Color x:Key="TextPrimaryColor">#EDF4F7</Color>
-        <Color x:Key="TextSecondaryColor">#9CADBB</Color>
+        <!-- Project J.A.R.V.I.S. v3.0 Graphite & Soft Indigo Design Tokens -->
+        <Color x:Key="CanvasColor">#0D0F14</Color>
+        <Color x:Key="SurfaceColor">#151922</Color>
+        <Color x:Key="SurfaceElevatedColor">#1D2330</Color>
+        <Color x:Key="BorderColor">#283042</Color>
+        <Color x:Key="AccentTealColor">#A8B6FF</Color>
+        <Color x:Key="ConfirmedMintColor">#55E6C1</Color>
+        <Color x:Key="TextPrimaryColor">#F2F4F8</Color>
+        <Color x:Key="TextSecondaryColor">#A9B3C5</Color>
         <Color x:Key="WarningAmberColor">#F5B041</Color>
         <Color x:Key="DangerRedColor">#F05252</Color>
 
@@ -20,6 +21,7 @@
         <SolidColorBrush x:Key="SurfaceElevatedBrush" Color="{StaticResource SurfaceElevatedColor}"/>
         <SolidColorBrush x:Key="BorderBrush" Color="{StaticResource BorderColor}"/>
         <SolidColorBrush x:Key="AccentTealBrush" Color="{StaticResource AccentTealColor}"/>
+        <SolidColorBrush x:Key="ConfirmedMintBrush" Color="{StaticResource ConfirmedMintColor}"/>
         <SolidColorBrush x:Key="TextPrimaryBrush" Color="{StaticResource TextPrimaryColor}"/>
         <SolidColorBrush x:Key="TextSecondaryBrush" Color="{StaticResource TextSecondaryColor}"/>
         <SolidColorBrush x:Key="WarningAmberBrush" Color="{StaticResource WarningAmberColor}"/>

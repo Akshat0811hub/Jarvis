@@ -56,6 +56,7 @@ public sealed class AccessControlEngine
         ["calendar.create"] = PermissionCategory.CategoryB_DeviceOperations,
         ["notify.send"] = PermissionCategory.CategoryB_DeviceOperations,
         ["handoff.send"] = PermissionCategory.CategoryB_DeviceOperations,
+        ["comm.draft"] = PermissionCategory.CategoryC_PersonalInformation,
         ["workflow.execute"] = PermissionCategory.CategoryB_DeviceOperations,
 
         // Category C: Personal Information

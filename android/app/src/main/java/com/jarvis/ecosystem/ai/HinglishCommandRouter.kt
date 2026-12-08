@@ -41,6 +41,56 @@ object HinglishCommandRouter {
             else -> TargetDevice.Windows
         }
 
+        // Natural Hinglish voice-to-draft: "Office wale Rahul ko bol do main 15 minute late ho jaunga"
+        val hinglishDraftMatch = Regex(
+            "(?i)^(.+?)\\s+ko\\s+(?:whatsapp\\s+(?:kar\\s*do|krdo|bhej\\s*do)|sms\\s+(?:kar\\s*do|krdo)|bol\\s*do|bata\\s*do|message\\s*(?:kar\\s*do|krdo|bhej\\s*do)|msg\\s*(?:kar\\s*do|krdo))\\s+(?:ki\\s+)?(.+)$"
+        ).find(lower)
+        if (hinglishDraftMatch != null) {
+            val recipient = hinglishDraftMatch.groupValues[1].trim(' ', ',', '.')
+            val body = hinglishDraftMatch.groupValues[2].trim(' ', ',', '.')
+            val app = when {
+                lower.contains("whatsapp business") -> "WhatsApp Business"
+                lower.contains("sms") -> "SMS"
+                else -> "WhatsApp"
+            }
+            if (recipient.isNotBlank() && body.isNotBlank()) {
+                return RoutedIntent(
+                    TargetDevice.Android,
+                    "comm.draft",
+                    mapOf("recipient" to recipient, "message" to body, "app" to app),
+                    PermissionCategory.CategoryC_PersonalInformation,
+                    false, text, lang
+                )
+            }
+        }
+
+        // "Main late ho raha hoon" / "I'm running late" quick flow
+        if (lower.contains("late ho raha") || lower.contains("late ho rahi") || lower.contains("running late") || lower == "i am late") {
+            val mins = Regex("(\\d+)\\s*(?:min|minute|minutes)").find(lower)?.groupValues?.get(1) ?: "15"
+            return RoutedIntent(
+                TargetDevice.Android,
+                "comm.running_late",
+                mapOf("minutes" to mins),
+                PermissionCategory.CategoryC_PersonalInformation,
+                false, text, lang
+            )
+        }
+
+        // "Remind me when I'm back at my laptop ..."
+        if (lower.contains("back at my laptop") || lower.contains("back on my laptop") || lower.contains("laptop par wapas")) {
+            val note = text
+                .replace(Regex("(?i)^\\s*(hey\\s+|ok\\s+)?(one\\s*plus|jarvis)[,\\s:]*"), "")
+                .replace(Regex("(?i)remind\\s+me\\s+(?:when\\s+i'?m\\s+back\\s+(?:at|on)\\s+my\\s+laptop\\s*(?:to)?)?"), "")
+                .trim(' ', ',', '.')
+            return RoutedIntent(
+                TargetDevice.Android,
+                "reminder.laptop_return",
+                mapOf("note" to note.ifBlank { "Follow up when back at laptop" }),
+                PermissionCategory.CategoryB_DeviceOperations,
+                false, text, lang
+            )
+        }
+
         // Answer / Decline Call (works without saying "Jarvis": "answer this", "decline call", "call uthao")
         if (lower == "answer" || lower == "answer this" || lower.contains("answer call") || lower.contains("pick up") || lower.contains("call utha")) {
             return RoutedIntent(TargetDevice.Android, "call.answer", emptyMap(), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
