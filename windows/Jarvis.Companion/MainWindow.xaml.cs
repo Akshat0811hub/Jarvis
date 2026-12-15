@@ -919,9 +919,11 @@ public partial class MainWindow : Window
         switch (routineId)
         {
             case "start_coding":
-                AppendTranscript("ROUTINE", "▶ Running 'Start Coding' (VS Code + GitHub)...");
+                AppendTranscript("ROUTINE", "▶ Running 'Start Coding' (ChatGPT + Antigravity + VS Code + WhatsApp)...");
+                TxtCommandInput.Text = "open chatgpt"; await ExecuteCommandInputAsync();
+                TxtCommandInput.Text = "open antigravity"; await ExecuteCommandInputAsync();
                 TxtCommandInput.Text = "open vscode"; await ExecuteCommandInputAsync();
-                TxtCommandInput.Text = "open github"; await ExecuteCommandInputAsync();
+                TxtCommandInput.Text = "open whatsapp"; await ExecuteCommandInputAsync();
                 break;
             case "morning_brief":
                 AppendTranscript("ROUTINE", "☀ Running 'Morning Brief' (Laptop Battery + Storage + Phone Battery)...");

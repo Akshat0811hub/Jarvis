@@ -13,7 +13,7 @@ object HinglishCommandRouter {
     fun route(rawInput: String): RoutedIntent {
         val text = rawInput.trim()
         val lower = text.lowercase()
-            .replace(Regex("^(hey\\s+|ok\\s+)?(one\\s*plus|jarvis)[,\\s:]*"), "")
+            .replace(Regex("^(hello\\s+|hey\\s+|ok\\s+)?(one\\s*plus|1\\+|jarvis)[,\\s:]*"), "")
             .trim()
 
         val lang = detectLanguage(lower)
@@ -139,6 +139,54 @@ object HinglishCommandRouter {
             if (dest.isNotBlank()) {
                 val navTarget = if (mentionsLaptop) TargetDevice.Windows else TargetDevice.Android
                 return RoutedIntent(navTarget, "maps.route", mapOf("destination" to dest), PermissionCategory.CategoryB_DeviceOperations, false, text, lang, needsDeviceClarification = !deviceExplicitlySpecified)
+            }
+        }
+
+        // Start Coding routine -> ChatGPT + Antigravity + VS Code + WhatsApp on Laptop
+        if (lower.contains("start coding") || lower.contains("coding start") || lower.contains("coding mode")) {
+            return RoutedIntent(
+                TargetDevice.Windows,
+                "routine.start_coding",
+                emptyMap(),
+                PermissionCategory.CategoryB_DeviceOperations,
+                false, text, lang
+            )
+        }
+
+        // Standalone Siri-style Phone Song / Media Control (works WITHOUT laptop unless laptop is explicitly mentioned)
+        val mediaTarget = if (mentionsLaptop) TargetDevice.Windows else TargetDevice.Android
+        if (lower.contains("next song") || lower.contains("change song") || lower.contains("song change") ||
+            lower.contains("skip song") || lower.contains("agla gana") || lower.contains("agla gaana") ||
+            lower.contains("gaana badlo") || lower.contains("gana badlo") || lower == "next"
+        ) {
+            return RoutedIntent(mediaTarget, "media.control", mapOf("operation" to "next"), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+        }
+        if (lower.contains("previous song") || lower.contains("prev song") || lower.contains("pichla gana") ||
+            lower.contains("pichla gaana") || lower == "previous"
+        ) {
+            return RoutedIntent(mediaTarget, "media.control", mapOf("operation" to "previous"), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+        }
+        if (lower.contains("pause song") || lower.contains("pause music") || lower.contains("gaana roko") ||
+            lower.contains("gana roko") || lower.contains("stop music") || lower == "pause"
+        ) {
+            return RoutedIntent(mediaTarget, "media.control", mapOf("operation" to "pause"), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+        }
+        if (lower.contains("resume music") || lower.contains("play music") || lower.contains("gaana chalao") || lower == "resume") {
+            return RoutedIntent(mediaTarget, "media.control", mapOf("operation" to "play"), PermissionCategory.CategoryB_DeviceOperations, false, text, lang)
+        }
+
+        // Standalone Siri-style Phone Search ("search ...", "... dhundho", "google ...", "what is ...", "who is ...")
+        if (!mentionsLaptop && (lower.startsWith("search ") || lower.startsWith("google ") ||
+                lower.startsWith("what is ") || lower.startsWith("who is ") ||
+                lower.contains("dhundho") || lower.contains("dhundh") || lower.contains("find out "))
+        ) {
+            val q = text
+                .replace(Regex("(?i)^\\s*(hello\\s+|hey\\s+|ok\\s+)?(one\\s*plus|1\\+|jarvis)[,\\s:]*"), "")
+                .replace(Regex("(?i)\\b(search\\s*(for|about)?|google\\s*(pe|par|karo|kro)?|dhundho|dhundh\\s*do|find\\s*out)\\b"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim(' ', ',', '.', '?')
+            if (q.isNotBlank()) {
+                return RoutedIntent(TargetDevice.Android, "web.search", mapOf("query" to q), PermissionCategory.CategoryA_Basic, false, text, lang)
             }
         }
 

@@ -5,11 +5,14 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.provider.ContactsContract
 import android.telecom.TelecomManager
+import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 
 enum class MessageAppChoice(val label: String, val packageName: String?) {
@@ -429,5 +432,103 @@ object PhoneAssistantActions {
             context.startActivity(intent)
             Pair(true, "Set timer for $minutes minute(s).")
         }.getOrElse { Pair(false, "Could not set timer: ${it.message}") }
+    }
+
+    /**
+     * Fetches real phone numbers from Android Contacts for the owner's pinned Favorites:
+     * Mom, Dad, Mannat, Nishu 6 May, and harshit pookie 8th oct.
+     */
+    fun fetchPinnedFavoriteContacts(context: Context): List<SmartContactCandidate> {
+        val requested = listOf(
+            "Mom" to listOf("Mom", "Mummy", "Maa"),
+            "Dad" to listOf("Dad", "Papa"),
+            "Mannat" to listOf("Mannat"),
+            "Nishu 6 May" to listOf("Nishu 6 May", "Nishu"),
+            "harshit pookie 8th oct" to listOf("harshit pookie 8th oct", "harshit pookie", "harshit")
+        )
+        val found = mutableListOf<SmartContactCandidate>()
+        for ((favLabel, queries) in requested) {
+            var matched: SmartContactCandidate? = null
+            for (q in queries) {
+                val cands = resolveContactCandidates(context, q)
+                if (cands.isNotEmpty()) {
+                    // Prefer exact or closest display-name match
+                    matched = cands.firstOrNull { it.displayName.equals(q, ignoreCase = true) }
+                        ?: cands.firstOrNull { it.displayName.contains(q, ignoreCase = true) }
+                        ?: cands.first()
+                    break
+                }
+            }
+            if (matched != null) {
+                found.add(matched.copy(aliasTag = favLabel))
+            }
+        }
+        return found
+    }
+
+    /**
+     * Standalone Siri-style media control directly on the OnePlus (next/previous song, play/pause).
+     */
+    fun controlPhoneMedia(context: Context, operation: String): Pair<Boolean, String> {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return Pair(false, "AudioManager unavailable on phone.")
+        val keyCode = when (operation.lowercase()) {
+            "next", "skip" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "previous", "prev", "back" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
+            "play_pause", "toggle" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            "stop" -> KeyEvent.KEYCODE_MEDIA_STOP
+            else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+        }
+        val now = SystemClock.uptimeMillis()
+        am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+        am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+        val label = when (keyCode) {
+            KeyEvent.KEYCODE_MEDIA_NEXT -> "Skipped to next song on phone."
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> "Switched to previous song on phone."
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> "Paused music on phone."
+            KeyEvent.KEYCODE_MEDIA_PLAY -> "Resumed music on phone."
+            KeyEvent.KEYCODE_MEDIA_STOP -> "Stopped music on phone."
+            else -> "Toggled play/pause on phone."
+        }
+        return Pair(true, label)
+    }
+
+    /**
+     * Standalone Siri-style volume adjustment directly on the OnePlus.
+     */
+    fun adjustPhoneVolume(context: Context, direction: String): Pair<Boolean, String> {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return Pair(false, "AudioManager unavailable on phone.")
+        return when (direction.lowercase()) {
+            "up", "increase" -> {
+                repeat(2) { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI) }
+                Pair(true, "Increased phone media volume.")
+            }
+            "down", "decrease" -> {
+                repeat(2) { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI) }
+                Pair(true, "Lowered phone media volume.")
+            }
+            "mute" -> {
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI)
+                Pair(true, "Toggled phone media mute.")
+            }
+            else -> Pair(false, "Unknown volume command '$direction'.")
+        }
+    }
+
+    /**
+     * Standalone Siri-style web/knowledge search directly on the OnePlus without needing the laptop.
+     */
+    fun searchOnPhone(context: Context, query: String): Pair<Boolean, String> {
+        val clean = query.trim()
+        if (clean.isBlank()) return Pair(false, "Tell me what you want to search for.")
+        val url = "https://www.google.com/search?q=${Uri.encode(clean)}"
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching {
+            context.startActivity(intent)
+            Pair(true, "Searching '$clean' on your phone.")
+        }.getOrElse { Pair(false, "Could not open search: ${it.message}") }
     }
 }

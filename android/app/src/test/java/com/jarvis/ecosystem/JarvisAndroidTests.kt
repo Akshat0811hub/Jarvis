@@ -120,6 +120,21 @@ class JarvisAndroidTests {
         val rExplicitPhone = HinglishCommandRouter.route("hey oneplus open whatsapp on phone")
         assertEquals(TargetDevice.Android, rExplicitPhone.target)
         assertFalse(rExplicitPhone.needsDeviceClarification)
+
+        // Hello OnePlus wake phrase + standalone Siri-style phone actions + Start Coding routine
+        val rCoding = HinglishCommandRouter.route("hello oneplus start coding")
+        assertEquals(TargetDevice.Windows, rCoding.target)
+        assertEquals("routine.start_coding", rCoding.action)
+
+        val rNextSong = HinglishCommandRouter.route("hello oneplus agla gana lagao")
+        assertEquals(TargetDevice.Android, rNextSong.target)
+        assertEquals("media.control", rNextSong.action)
+        assertEquals("next", rNextSong.parameters["operation"])
+
+        val rSearch = HinglishCommandRouter.route("hello oneplus search weather in Delhi")
+        assertEquals(TargetDevice.Android, rSearch.target)
+        assertEquals("web.search", rSearch.action)
+        assertEquals("weather in Delhi", rSearch.parameters["query"])
     }
 
     @Test

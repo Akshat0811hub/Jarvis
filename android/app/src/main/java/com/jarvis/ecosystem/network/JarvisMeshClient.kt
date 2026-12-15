@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class JarvisMeshClient(private val vault: SecureVault) {
 
     private val http = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
+        .connectTimeout(2500, TimeUnit.MILLISECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(45, TimeUnit.SECONDS)
         .pingInterval(25, TimeUnit.SECONDS)
@@ -297,6 +297,19 @@ class JarvisMeshClient(private val vault: SecureVault) {
                     val expiresStr = obj.optString("expiresAtUtc", "")
                     sessionExpiresAtEpochMs = runCatching { Instant.parse(expiresStr).toEpochMilli() }
                         .getOrElse { System.currentTimeMillis() + 55L * 60L * 1000L }
+                    // Auto-learn updated Tailscale VPN & LAN endpoints from laptop so different-Wi-Fi failover works automatically
+                    val serverVpn = obj.optString("vpnEndpoint", "").trim().ifBlank { null }
+                    val serverLan = obj.optString("lanEndpoint", "").trim().ifBlank { null }
+                    if ((serverVpn != null && serverVpn != laptop.vpnEndpoint) ||
+                        (serverLan != null && serverLan != laptop.lanEndpoint)
+                    ) {
+                        vault.savePairedLaptop(
+                            laptop.copy(
+                                lanEndpoint = serverLan ?: laptop.lanEndpoint,
+                                vpnEndpoint = serverVpn ?: laptop.vpnEndpoint
+                            )
+                        )
+                    }
                     lastFailureReason = null
                     vault.setLastConnectedUtc(Instant.now().toString())
                     setState(expectedType)

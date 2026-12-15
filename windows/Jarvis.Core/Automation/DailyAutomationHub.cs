@@ -162,12 +162,13 @@ public sealed class DailyAutomationHub
         var defaults = new[]
         {
             new RoutineDefinition(
-                "start_coding", "Start Coding", "Opens VS Code, GitHub, and reports laptop battery & storage.",
+                "start_coding", "Start Coding", "Opens ChatGPT, Antigravity, VS Code, and WhatsApp.",
                 RoutineTriggerKind.Manual, null, null, null,
                 [
+                    new("Open ChatGPT", "app.open", new() { ["app"] = "chatgpt" }),
+                    new("Open Antigravity", "app.open", new() { ["app"] = "antigravity" }),
                     new("Open VS Code", "app.open", new() { ["app"] = "vscode" }),
-                    new("Open GitHub", "app.open", new() { ["app"] = "github" }),
-                    new("Check Laptop Status", "system.status", new())
+                    new("Open WhatsApp", "app.open", new() { ["app"] = "whatsapp" })
                 ], IsPinned: true),
             new RoutineDefinition(
                 "morning_brief", "Morning Brief", "Checks laptop battery, disk space, and network readiness.",

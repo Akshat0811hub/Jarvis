@@ -375,36 +375,26 @@ class JarvisConnectionService : Service() {
         }
     }
 
-    private fun updateForegroundNotification(statusLine: String, detail: String?) {
-        val laptopName = JarvisRuntime.vault.loadPairedLaptop()?.deviceName ?: "No laptop paired"
-        val body = if (!detail.isNullOrBlank() && statusLine != "Connected via LAN" && statusLine != "Connected via Tailscale") {
-            "$statusLine • $detail"
-        } else {
-            "$statusLine • $laptopName"
+    private fun quietStatusBody(statusLine: String): String {
+        val laptopName = JarvisRuntime.vault.loadPairedLaptop()?.deviceName
+        return when (statusLine) {
+            "Connected via LAN" -> "Connected (Wi-Fi) • ${laptopName ?: "Laptop"} • Say 'Hello OnePlus'"
+            "Connected via Tailscale" -> "Connected (Tailscale) • ${laptopName ?: "Laptop"} • Say 'Hello OnePlus'"
+            "Lockdown" -> "Emergency Lockdown Active"
+            else -> "Assistant Ready • Say 'Hello OnePlus' anytime"
         }
-        // Only update the single stable silent notification when visible text actually changes
+    }
+
+    private fun updateForegroundNotification(statusLine: String, detail: String?) {
+        val body = quietStatusBody(statusLine)
+        // Only update the single silent foreground indicator when visible state actually changes;
+        // NEVER spam connection-error or disconnect notifications.
         if (body == lastPostedStatusSignature) return
         lastPostedStatusSignature = body
 
         runCatching {
             val nm = getSystemService(NotificationManager::class.java)
-            nm?.notify(NOTIF_ID, buildStatusNotification(statusLine, detail))
-        }
-
-        // For persistent issues needing owner input (AuthRequired), post at most once per 15-minute cooldown
-        val state = JarvisRuntime.meshClient.currentState
-        if (state == ConnectionState.AuthRequired) {
-            val now = System.currentTimeMillis()
-            val key = "auth_required_${laptopName}"
-            if (key != lastBlockerKey || (now - lastBlockerNotifiedAtMs) > 15L * 60L * 1000L) {
-                lastBlockerKey = key
-                lastBlockerNotifiedAtMs = now
-                postTapActionNotification(
-                    "J.A.R.V.I.S. needs attention",
-                    "Session authentication failed for $laptopName. Tap to reconnect or re-pair.",
-                    null
-                )
-            }
+            nm?.notify(NOTIF_ID, buildStatusNotification(statusLine, null))
         }
     }
 
@@ -416,15 +406,9 @@ class JarvisConnectionService : Service() {
             this, 0, openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val laptopName = JarvisRuntime.vault.loadPairedLaptop()?.deviceName ?: "No laptop paired"
-        val body = if (!detail.isNullOrBlank() && statusLine != "Connected via LAN" && statusLine != "Connected via Tailscale") {
-            "$statusLine • $detail"
-        } else {
-            "$statusLine • $laptopName"
-        }
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("J.A.R.V.I.S. Mesh")
-            .setContentText(body)
+            .setContentTitle("J.A.R.V.I.S.")
+            .setContentText(quietStatusBody(statusLine))
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setContentIntent(pi)
             .setOngoing(true)

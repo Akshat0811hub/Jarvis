@@ -5,9 +5,12 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -74,14 +77,52 @@ class HandsFreeVoiceListener(
             return
         }
         isRunning = true
+        enableBluetoothHeadsetMicIfConnected()
         onStatusChanged("HANDS-FREE READY (Silent) • Say '${getWakePhrase().uppercase()}'")
         startSilentVadLoop()
+    }
+
+    /**
+     * Routes audio capture through connected Bluetooth earbuds/headset (SCO / BLE Headset)
+     * so "Hello OnePlus" / "Hey OnePlus" activates seamlessly even when wearing earbuds.
+     */
+    @Suppress("DEPRECATION")
+    private fun enableBluetoothHeadsetMicIfConnected() {
+        runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val btDevice = am.availableCommunicationDevices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                }
+                if (btDevice != null) {
+                    am.setCommunicationDevice(btDevice)
+                }
+            } else if (am.isBluetoothScoAvailableOffCall) {
+                am.startBluetoothSco()
+                am.isBluetoothScoOn = true
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun releaseBluetoothHeadsetMic() {
+        runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice()
+            } else if (am.isBluetoothScoOn) {
+                am.isBluetoothScoOn = false
+                am.stopBluetoothSco()
+            }
+        }
     }
 
     fun stop() {
         isRunning = false
         awaitingCommandAfterWake = false
         isRecognizerBusy = false
+        releaseBluetoothHeadsetMic()
         mainHandler.removeCallbacksAndMessages(null)
         runCatching { vadThread?.interrupt() }
         vadThread = null
@@ -273,6 +314,9 @@ class HandsFreeVoiceListener(
 
         val wakeVariants = listOf(
             getWakePhrase().lowercase().trim(),
+            "hello oneplus",
+            "hello one plus",
+            "hello 1+",
             "hey oneplus",
             "hey one plus",
             "ok oneplus",
@@ -283,6 +327,7 @@ class HandsFreeVoiceListener(
             "one plus",
             "1+",
             "hey jarvis",
+            "hello jarvis",
             "jarvis"
         ).distinct().filter { it.isNotBlank() }
 

@@ -124,6 +124,7 @@ fun JarvisApp(
     var pendingDraftQuery by remember { mutableStateOf("") }
     var draftStatusNote by remember { mutableStateOf("") }
     var savedContactAliases by remember { mutableStateOf<Map<String, SmartContactCandidate>>(emptyMap()) }
+    var pinnedFavorites by remember { mutableStateOf<List<SmartContactCandidate>>(emptyList()) }
     var showRunningLateCard by remember { mutableStateOf(false) }
     var runningLateMinutes by remember { mutableStateOf("15") }
     var runningLateDestination by remember { mutableStateOf("") }
@@ -449,15 +450,22 @@ fun JarvisApp(
             return
         }
 
-        // Phone-native Siri/Alexa actions (works directly without saying "Jarvis")
-        if (intent.target == TargetDevice.Android && intent.action in setOf("call.answer", "call.decline", "call.place", "message.send", "maps.route", "youtube.play", "calendar.create", "clock.timer")) {
+        // Phone-native Siri/Alexa actions (works 100% standalone WITHOUT laptop!)
+        if (intent.target == TargetDevice.Android && intent.action in setOf(
+                "call.answer", "call.decline", "call.place", "message.send",
+                "maps.route", "youtube.play", "calendar.create", "clock.timer",
+                "media.control", "media.volume", "web.search"
+            )
+        ) {
             val (ok, resMsg) = when (intent.action) {
                 "call.answer" -> PhoneAssistantActions.answerIncomingCall(context)
                 "call.decline" -> PhoneAssistantActions.declineCall(context)
                 "call.place" -> {
                     val targetName = intent.parameters["target"] ?: ""
                     val matches = PhoneAssistantActions.resolveContactCandidates(context, targetName, savedContactAliases)
-                    if (matches.size > 1) {
+                    if (matches.size == 1) {
+                        PhoneAssistantActions.callContact(context, matches.first().normalizedE164)
+                    } else if (matches.size > 1) {
                         openDraftComposer(targetName, "")
                         Pair(true, "Found ${matches.size} contacts for '$targetName'. Tap your contact above to call.")
                     } else {
@@ -474,6 +482,9 @@ fun JarvisApp(
                 "youtube.play" -> PhoneAssistantActions.playOnYouTube(context, intent.parameters["query"] ?: "")
                 "calendar.create" -> PhoneAssistantActions.createCalendarEvent(context, intent.parameters["title"] ?: "Blocked Time")
                 "clock.timer" -> PhoneAssistantActions.setTimer(context, intent.parameters["minutes"]?.toIntOrNull() ?: 5)
+                "media.control" -> PhoneAssistantActions.controlPhoneMedia(context, intent.parameters["operation"] ?: "play_pause")
+                "media.volume" -> PhoneAssistantActions.adjustPhoneVolume(context, intent.parameters["operation"] ?: "up")
+                "web.search" -> PhoneAssistantActions.searchOnPhone(context, intent.parameters["query"] ?: "")
                 else -> Pair(false, "Unsupported phone action.")
             }
             commandStatusLabel = if (ok) "CONFIRMED" else "PERMISSION / ERROR"
@@ -481,6 +492,30 @@ fun JarvisApp(
             transcript = transcript + "JARVIS: $formatted"
             logEvent(intent.action, ok, resMsg)
             onSpeak(resMsg)
+            return
+        }
+
+        // Start Coding routine -> ChatGPT + Antigravity + VS Code + WhatsApp on Laptop
+        if (intent.action == "routine.start_coding") {
+            scope.launch {
+                val apps = listOf("chatgpt", "antigravity", "vscode", "whatsapp")
+                var opened = 0
+                for (app in apps) {
+                    val r = meshClient.sendCommand(
+                        CommandRequest(UUID.randomUUID().toString(), "app.open", mapOf("app" to app))
+                    )
+                    if (r.isSuccess && r.getOrNull()?.success == true) opened++
+                }
+                val summary = if (opened > 0) {
+                    "[CONFIRMED] Start Coding launched ($opened/4 apps: ChatGPT, Antigravity, VS Code, WhatsApp)."
+                } else {
+                    "[OFFLINE] Laptop not reachable right now. Ensure Tailscale is ON on both devices."
+                }
+                commandStatusLabel = if (opened > 0) "CONFIRMED" else "OFFLINE"
+                transcript = transcript + "JARVIS: $summary"
+                logEvent("routine.start_coding", opened > 0, summary)
+                onSpeak(if (opened > 0) "Started coding setup on laptop." else "Laptop is offline.")
+            }
             return
         }
 
@@ -587,6 +622,27 @@ fun JarvisApp(
         executeResolvedIntent(intent)
     }
 
+    // Auto-fetch pinned favorite contacts (Mom, Dad, Mannat, Nishu 6 May, harshit pookie 8th oct) from phone
+    LaunchedEffect(Unit) {
+        val fetched = withContext(Dispatchers.IO) { PhoneAssistantActions.fetchPinnedFavoriteContacts(context) }
+        if (fetched.isNotEmpty()) {
+            pinnedFavorites = fetched
+            val aliasMap = mutableMapOf<String, SmartContactCandidate>()
+            aliasMap.putAll(savedContactAliases)
+            for (fav in fetched) {
+                val tag = (fav.aliasTag ?: fav.displayName).lowercase()
+                aliasMap[tag] = fav
+                aliasMap[fav.displayName.lowercase()] = fav
+                // Add first-word shorthand ("nishu", "harshit", "mannat", "mom", "dad")
+                val firstWord = tag.substringBefore(" ").trim()
+                if (firstWord.length >= 3 && !aliasMap.containsKey(firstWord)) {
+                    aliasMap[firstWord] = fav
+                }
+            }
+            savedContactAliases = aliasMap
+        }
+    }
+
     // Auto-start voice listening when launched from NoiseFit Endeavour Pro lower button or Quick Settings Tile
     LaunchedEffect(voiceLaunchTrigger) {
         if (voiceLaunchTrigger > 0) {
@@ -599,8 +655,7 @@ fun JarvisApp(
                     when {
                         low.contains("start coding") -> {
                             transcript = transcript + "YOU (WATCH): $spoken"
-                            executeNaturalCommand("open vscode on laptop")
-                            executeNaturalCommand("open github on laptop")
+                            executeNaturalCommand("start coding")
                         }
                         low.contains("focus timer") || low.contains("start focus") -> {
                             transcript = transcript + "YOU (WATCH): $spoken"
@@ -1849,10 +1904,7 @@ fun JarvisApp(
                                 Spacer(Modifier.height(6.dp))
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
-                                        onClick = {
-                                            executeNaturalCommand("open vscode on laptop")
-                                            executeNaturalCommand("open github on laptop")
-                                        },
+                                        onClick = { executeNaturalCommand("start coding") },
                                         modifier = Modifier.weight(1f),
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
                                     ) { Text("Start Coding", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
@@ -1869,6 +1921,60 @@ fun JarvisApp(
                                         modifier = Modifier.weight(1f),
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
                                     ) { Text("Wrap Up", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Favorite Contacts (1-Tap Call)", color = AccentTeal, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    TextButton(
+                                        onClick = {
+                                            scope.launch {
+                                                val fetched = withContext(Dispatchers.IO) {
+                                                    PhoneAssistantActions.fetchPinnedFavoriteContacts(context)
+                                                }
+                                                pinnedFavorites = fetched
+                                                val map = savedContactAliases.toMutableMap()
+                                                for (fav in fetched) {
+                                                    val tag = (fav.aliasTag ?: fav.displayName).lowercase()
+                                                    map[tag] = fav
+                                                    map[fav.displayName.lowercase()] = fav
+                                                    val fw = tag.substringBefore(" ").trim()
+                                                    if (fw.length >= 3) map[fw] = fav
+                                                }
+                                                savedContactAliases = map
+                                            }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    ) { Text("Sync Contacts", fontSize = 10.5.sp, color = AccentTeal) }
+                                }
+                                if (pinnedFavorites.isEmpty()) {
+                                    Text(
+                                        "Grant Contacts permission & tap 'Sync Contacts' to load Mom, Dad, Mannat, Nishu 6 May & harshit pookie 8th oct.",
+                                        color = TextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                } else {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(pinnedFavorites) { fav ->
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val (_, msg) = PhoneAssistantActions.callContact(context, fav.normalizedE164)
+                                                    transcript = transcript + "JARVIS: $msg"
+                                                    onSpeak("Calling ${fav.aliasTag ?: fav.displayName}")
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                            ) {
+                                                Text(
+                                                    "${fav.aliasTag ?: fav.displayName} (••${fav.lastFour})",
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                                 if (voiceLaunchTrigger > 0) {
                                     Spacer(Modifier.height(8.dp))
@@ -1970,7 +2076,7 @@ fun JarvisApp(
                             ConsoleCard("Routine Templates (6 Built-In)") {
                                 val routineRows = listOf(
                                     listOf(
-                                        "Start Coding" to { executeNaturalCommand("open vscode on laptop"); executeNaturalCommand("open github on laptop") },
+                                        "Start Coding" to { executeNaturalCommand("start coding") },
                                         "Morning Brief" to { executeNaturalCommand("Jarvis, laptop ki battery kitni hai?"); executeNaturalCommand("Jarvis, laptop storage status batao") }
                                     ),
                                     listOf(

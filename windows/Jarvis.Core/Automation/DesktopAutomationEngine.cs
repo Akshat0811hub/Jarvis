@@ -31,6 +31,7 @@ public sealed class DesktopAutomationEngine
             ["calculator"] = ("CalculatorApp", "calc.exe"),
             ["explorer"] = ("explorer", "explorer.exe"),
             ["vscode"] = ("Code", "code"),
+            ["antigravity"] = ("Antigravity", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "antigravity", "Antigravity.exe")),
             ["spotify"] = ("Spotify", "spotify:"),
             ["settings"] = ("SystemSettings", "ms-settings:"),
             ["taskmanager"] = ("Taskmgr", "taskmgr.exe"),

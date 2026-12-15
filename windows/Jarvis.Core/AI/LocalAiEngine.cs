@@ -274,7 +274,7 @@ public sealed class LocalAiEngine
         // 12. Open allowlisted apps (Windows + Web + Android phone apps)
         string[] appNames =
         [
-            "chrome", "edge", "notepad", "calculator", "explorer", "vscode", "spotify", "settings", "taskmanager",
+            "chrome", "edge", "notepad", "calculator", "explorer", "vscode", "antigravity", "spotify", "settings", "taskmanager",
             "whatsapp", "gmail", "youtube", "github", "drive", "instagram", "maps", "linkedin", "telegram", "camera", "messages"
         ];
         foreach (string app in appNames)

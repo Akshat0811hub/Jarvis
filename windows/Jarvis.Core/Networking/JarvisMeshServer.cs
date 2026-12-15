@@ -383,6 +383,7 @@ public sealed class JarvisMeshServer : IDisposable
         UpdatePeerState(connType, $"{peer.DeviceName} authenticated ({connType})");
 
         byte[] serverSig = CryptoEngine.SignData(_identity.SigningPrivateKeyPkcs8, Encoding.UTF8.GetBytes($"{sessionId}|{serverNonce}|{clientNonce}"));
+        var (currentLanIp, currentVpnIp, _) = HardwareDetector.DetectNetworkEndpoints();
 
         await WriteJsonAsync(ctx.Response, new
         {
@@ -390,6 +391,8 @@ public sealed class JarvisMeshServer : IDisposable
             serverNonce,
             expiresAtUtc = session.ExpiresAtUtc,
             connectionState = connType.ToString(),
+            lanEndpoint = currentLanIp,
+            vpnEndpoint = currentVpnIp,
             serverSignatureBase64 = Convert.ToBase64String(serverSig)
         });
     }
