@@ -24,3 +24,7 @@ JARVIS/
 ├── scripts/         # Standard-user Windows installer, Inno Setup script, Security Audit
 └── .github/         # GitHub Actions CI (Windows, Android, Security checks)
 ```
+
+## Voice Desk
+
+[Jarvis Voice Desk](voice-agent/README.md) adds a standalone dashboard for calls, WhatsApp messages and email, with a local demo and separate live provider setup.

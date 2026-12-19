@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Jarvis Voice Desk</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/desk.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="logo" href="#overview" aria-label="Jarvis Voice Desk home"><span class="logo-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span>Jarvis <small>Voice Desk</small></span></a>
+    <nav aria-label="Voice Desk">
+      <a href="#overview" aria-current="page"><span aria-hidden="true">◫</span> Overview</a>
+      <a href="#calls"><span aria-hidden="true">◴</span> Calls</a>
+      <a href="#inbox"><span aria-hidden="true">▤</span> Inbox</a>
+      <a href="#contacts"><span aria-hidden="true">◎</span> Contacts</a>
+      <a href="#settings"><span aria-hidden="true">⊙</span> Connections</a>
+    </nav>
+    <div class="sidebar-footer"><span class="avatar" id="initial">A</span><div><b id="owner">Jarvis operator</b><small>Owner workspace</small></div></div>
+  </aside>
+  <main>
+    <header class="topbar"><span id="section-label">Overview</span><div class="top-actions"><span id="mode" class="mode"><i></i> Loading</span><button class="button primary" id="quick-call">New call <span aria-hidden="true">↗</span></button></div></header>
+    <div id="notice" class="notice" role="status" hidden></div>
+    <section class="page" id="overview">
+      <div class="hero">
+        <div class="hero-copy"><p class="eyebrow">YOUR AI ASSISTANT</p><h1>Voice Desk</h1><p>Manage calls, follow-ups and messages from one place.</p><button class="button mint" id="preview-voice">▷ &nbsp; Play sample greeting</button></div>
+        <div class="wave-wrap" aria-hidden="true"><div class="wave" id="wave"></div></div>
+      </div>
+      <div class="metrics">
+        <article><span class="metric-icon">◴</span><div><small>Recent calls</small><strong id="metric-calls">0</strong></div></article>
+        <article><span class="metric-icon">↘</span><div><small>Incoming calls</small><strong id="metric-inbound">0</strong></div></article>
+        <article><span class="metric-icon">▤</span><div><small>Recent messages</small><strong id="metric-msg">0</strong></div></article>
+      </div>
+      <div class="split">
+        <article class="panel">
+          <div class="panel-header"><div><h2>Recent calls</h2><p>Call outcomes and follow-ups</p></div><a class="text-link" href="#calls">All calls →</a></div>
+          <div id="recent-calls"></div>
+        </article>
+        <article class="panel channels">
+          <div class="panel-header"><div><h2>Connections</h2><p>Services available to Jarvis</p></div></div>
+          <div id="quick-connections"></div>
+          <a class="text-link panel-footer" href="#settings">Manage connections →</a>
+        </article>
+      </div>
+    </section>
+    <section class="page" id="calls" hidden>
+      <div class="section-heading"><div><p class="eyebrow">VOICE</p><h1>Calls</h1><p>Place a callback and see what happened.</p></div><button class="button" id="simulate" hidden>Simulate incoming call</button></div>
+      <div class="split">
+        <article class="panel"><div class="panel-header"><div><h2>Call history</h2><p>Most recent first</p></div></div><div id="all-calls"></div></article>
+        <article class="panel form-panel">
+          <h2>New outbound call</h2>
+          <form id="call-form">
+            <label>Contact <select name="number" id="call-contact" required></select></label>
+            <label>Channel <select name="channel"><option value="phone">Regular phone</option><option value="whatsapp">WhatsApp call</option></select></label>
+            <label>Call objective <textarea name="objective" rows="4" maxlength="600" required placeholder="Ask whether they reviewed the proposal."></textarea></label>
+            <button type="submit" class="button primary">Place call</button>
+          </form>
+        </article>
+      </div>
+    </section>
+    <section class="page" id="inbox" hidden>
+      <div class="section-heading"><div><p class="eyebrow">MESSAGES</p><h1>Inbox</h1><p>Review messages and send a follow-up.</p></div><button class="button" id="gmail-refresh">Refresh Gmail</button></div>
+      <div class="split">
+        <article class="panel"><div class="panel-header"><div><h2>Recent messages</h2><p>WhatsApp and email</p></div></div><div id="message-list"></div></article>
+        <article class="panel form-panel">
+          <h2>Compose</h2>
+          <form id="message-form">
+            <label>Channel <select name="channel" id="message-channel"><option value="email">Email</option><option value="whatsapp">WhatsApp</option></select></label>
+            <label>To <input name="to" maxlength="254" placeholder="name@example.com" required></label>
+            <label id="subject-label">Subject <input name="subject" maxlength="180" required></label>
+            <label id="template-label" hidden>Approved template <input name="template" maxlength="100" placeholder="Template name or Twilio Content SID"></label>
+            <label id="language-label" hidden>Template language <input name="language" maxlength="16" value="en_US"></label>
+            <label>Message <textarea name="body" rows="5" maxlength="8000" required></textarea></label>
+            <button type="submit" class="button primary">Send message</button>
+          </form>
+        </article>
+      </div>
+    </section>
+    <section class="page" id="contacts" hidden>
+      <div class="section-heading"><div><p class="eyebrow">DIRECTORY</p><h1>Contacts</h1><p>Manage contact details and communication preferences.</p></div></div>
+      <div class="split">
+        <article class="panel"><div class="panel-header"><div><h2>Saved contacts</h2><p>Select a contact to edit</p></div></div><div id="contact-list"></div></article>
+        <article class="panel form-panel">
+          <h2>Contact details</h2>
+          <form id="contact-form">
+            <label>Name <input name="name" maxlength="100" required></label>
+            <label>Phone <input name="number" type="tel" maxlength="22" placeholder="+91…" required></label>
+            <label>Email <input name="email" type="email" maxlength="254"></label>
+            <label class="check"><input name="phoneConsent" type="checkbox"> Agreed to automated callbacks</label>
+            <label class="check"><input name="whatsappConsent" type="checkbox"> Opted in to WhatsApp messages</label>
+            <div class="buttons"><button type="submit" class="button primary">Save contact</button><button type="reset" class="button">Clear</button></div>
+          </form>
+        </article>
+      </div>
+    </section>
+    <section class="page" id="settings" hidden>
+      <div class="section-heading"><div><p class="eyebrow">SETTINGS</p><h1>Connections</h1><p>Check which channels are ready for use.</p></div></div>
+      <div class="split">
+        <article class="panel"><div class="panel-header"><div><h2>Provider status</h2><p>Availability in this workspace</p></div></div><div id="all-connections"></div></article>
+        <article class="panel form-panel"><h2>Google Workspace</h2><p>Connect Gmail and Calendar with a dedicated Google account.</p><button id="google" class="button primary">Connect Google</button></article>
+      </div>
+    </section>
+  </main>
+  <dialog id="login">
+    <form id="login-form" class="form-panel"><h2>Unlock Voice Desk</h2><p>Use the operator token configured on your server.</p>
+      <label>Operator token <input name="token" type="password" autocomplete="current-password" required></label>
+      <p id="login-error" role="alert"></p><button class="button primary" type="submit">Unlock</button>
+    </form>
+  </dialog>
+  <dialog id="call-detail"><article class="form-panel"><div class="panel-header"><h2>Call details</h2><button class="button" id="close-detail">Close</button></div><div id="detail-body"></div></article></dialog>
+</body>
+</html>
