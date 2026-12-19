@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
+import { waitUntil } from '@vercel/functions';
 import { issue, str } from './input.js';
 
 export function instructions(cfg, call) {
@@ -122,10 +123,11 @@ export function bridgeAudio({ socket, cfg, db, providers, identify, provider, on
     timers.forEach(clearTimeout);
     if (call) {
       const patch = { audioEnded: new Date().toISOString(), audioStatus: status };
-      void Promise.resolve().then(async () => {
+      const saved = Promise.resolve().then(async () => {
         const updated = await db.updateIf('calls', call.id, row => row.status === 'in_progress', { ...patch, status });
         if (!updated) await db.update('calls', call.id, patch);
       }).catch(() => console.error('Unable to persist the final voice stream status.'));
+      if (cfg.vercel) waitUntil(saved);
     }
     try {
       if (!providerEnded && stream && !twilio) tel('stop');

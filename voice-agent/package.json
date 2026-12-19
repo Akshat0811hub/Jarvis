@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@vercel/blob": "^3.0.0",
+    "@vercel/functions": "^4.0.5",
     "express": "^5.2.1",
     "twilio": "^5.13.0",
     "ws": "^8.21.0"
