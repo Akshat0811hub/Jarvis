@@ -1,3 +1,5 @@
+import { browserVoice } from './browser-voice.js';
+
 const $ = id => document.getElementById(id);
 let state;
 let noticeTimeout;
@@ -124,6 +126,7 @@ function render() {
   $('mode').replaceChildren(tag('i'), document.createTextNode(live ? 'Live workspace' : 'Demo workspace'));
   $('mode').classList.toggle('live', live);
   $('simulate').hidden = live;
+  $('talk-voice').hidden = !state.browserVoice;
   $('metric-calls').textContent = state.calls.length;
   $('metric-inbound').textContent = state.calls.filter(call => call.direction === 'inbound').length;
   $('metric-msg').textContent = state.messages.length;
@@ -278,6 +281,8 @@ $('preview-voice').addEventListener('click', () => {
   engine.speak(speech);
 });
 
+browserVoice($('talk-voice'), $('voice-status'), () => api('browser-voice', 'POST', {}),
+  active => $('wave').classList.toggle('playing', active));
 drawWave();
 route();
 messageFields();

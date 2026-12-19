@@ -37,11 +37,19 @@ On Android, open the production URL in Chrome, enter the operator token, and use
 
 3. Open the dashboard at the public origin and unlock it with the operator token. The dashboard checks whether integrations are configured. Place one test call to an approved test contact and verify that the provider responds before using the service with customers.
 
+### Talk to Jarvis in the browser
+
+Unlock the live dashboard on a secure origin, select **Talk to Jarvis**, and allow microphone access. This uses the project's Vercel AI Gateway identity. Local live runs can supply `AI_GATEWAY_API_KEY`. If Gateway requests account verification or model access, complete that step in your Vercel account. No phone number or telephony provider is needed for this browser session.
+
+The browser sends microphone audio through the private Voice Desk WebSocket to AI Gateway. Browser conversations do not place calls, access the inbox, or save a transcript in Voice Desk.
+
 ### Regular phone calls in India
 
 - Enable AgentStream on an Exotel business number. For incoming calls, assign the number to a flow with a Voicebot applet. Use `wss://YOUR_DOMAIN/media/exotel/YOUR_EXOTEL_STREAM_TOKEN?sample-rate=24000` for bidirectional audio. Add a Connect applet after the bot if you want the flow to attempt a human transfer when the agent ends its stream, and set `EXOTEL_INBOUND_HANDOFF=true` after testing that path. The Connect applet also handles a failed or disconnected bot stream according to your flow.
 - Enter the Exotel account credentials and caller ID for outgoing calls. Before enabling `ENABLE_PHONE_OUTBOUND`, coordinate the applicable A2P declaration, registration and caller ID assignment with your provider. Save the contact’s callback permission on its record.
 - The service opens an OpenAI Realtime session for the call. The model can save a short summary, collect requests for a callback, and record requests to stop automated calls. With Google configured, it can check availability. Set `VOICE_BOOKING=true` to allow confirmed inbound bookings on the designated calendar. This saves a calendar event without sending an invitation.
+
+For an Airtel SIM, test an incoming call to the Exotel number before configuring **Forward when unanswered** for the Airtel SIM. Keep your existing SIM number as the public contact number and enter the tested business number as the forwarding destination. Leave other forwarding modes as they were. Verify that the handset rings normally before an unanswered call transfers to Jarvis. [Airtel forwarding guide](https://www.airtel.in/blog/airtel-app/call-forwarding-in-airtel/)
 
 [Exotel setup](https://developer.exotel.com/docs/getting-started/quickstart-voice-bot) · [OpenAI Realtime](https://developers.openai.com/api/docs/guides/realtime-conversations) · [TRAI commercial communications regulations](https://www.trai.gov.in/sites/default/files/2026-11/CR_10112026.pdf#page=13)
 

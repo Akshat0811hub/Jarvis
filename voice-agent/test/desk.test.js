@@ -225,3 +225,42 @@ test('Google refresh, Gmail compose and booking use provider responses', async t
   assert.equal(requests.filter(request => request.url.endsWith('/events')).length, 1);
   assert.equal(requests.filter(request => request.url.endsWith('/token')).length, 1);
 });
+test('browser voice authenticates, accepts one ticket, and relays microphone audio', async t => {
+  let model;
+  const d = await desk(t, live({ AI_GATEWAY_API_KEY: 'mock' }), {
+    browserConnect: () => {
+      model = client();
+      model.bufferedAmount = 0;
+      return model;
+    },
+  });
+  const route = d.base + '/api/browser-voice';
+  function issueTicket(origin, auth) {
+    return fetch(route, { method: 'POST', headers: {
+      Origin: origin, 'X-Jarvis-Client': 'desk', ...(auth ? { Authorization: 'Bearer ' + operator } : {}),
+    } });
+  }
+  assert.equal((await issueTicket(publicOrigin, false)).status, 401);
+  assert.equal((await issueTicket('https://other.example', true)).status, 403);
+  const pack = await (await issueTicket(publicOrigin, true)).json();
+  const url = d.base.replace('http:', 'ws:') + pack.path;
+  const ws = new WebSocket(url, 'jarvis.' + pack.ticket, { origin: publicOrigin });
+  const outputs = [];
+  ws.on('message', (data, binary) => outputs.push(binary ? data : JSON.parse(data.toString())));
+  await once(ws, 'open');
+  await until(() => model?.sent.length);
+  assert.equal(model.sent[0].type, 'session-update');
+  model.receive({ type: 'session-updated' });
+  await until(() => outputs.find(item => item.type === 'ready'));
+  ws.send(Buffer.alloc(1920));
+  await until(() => model.sent.find(event => event.type === 'input-audio-append'));
+  model.receive({ type: 'audio-delta', itemId: 'voice-1', delta: Buffer.alloc(1920).toString('base64') });
+  await until(() => outputs.find(item => Buffer.isBuffer(item)));
+  model.receive({ type: 'speech-started' });
+  await until(() => outputs.find(item => item.type === 'clear'));
+  const replay = new WebSocket(url, 'jarvis.' + pack.ticket, { origin: publicOrigin });
+  await once(replay, 'error');
+  ws.close();
+  await once(ws, 'close');
+  assert.equal(d.db.list('calls').length, 0);
+});

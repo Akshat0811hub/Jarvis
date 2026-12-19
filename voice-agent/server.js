@@ -10,6 +10,7 @@ import { openBlobStore } from './lib/blob-store.js';
 import { phone, email, str, issue, same } from './lib/input.js';
 import { providers, storeWhatsAppInbound, inWhatsAppWindow } from './lib/providers.js';
 import { bridgeAudio } from './lib/realtime.js';
+import { bridgeBrowserVoice } from './lib/browser-voice.js';
 
 const publicDir = fileURLToPath(new URL('./public/', import.meta.url));
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -76,7 +77,7 @@ export function createDesk(cfg = config(), options = {}) {
       return next(issue('Use a local address for the demo.', 403));
     }
     res.set({
-      'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; connect-src 'self' wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
       'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store',
     });
     next();
@@ -103,11 +104,18 @@ export function createDesk(cfg = config(), options = {}) {
       whatsappCalling: (callGrant.get(contact.number) || 0) > now,
     }));
     res.json({
-      mode: cfg.live ? 'live' : 'demo', owner: cfg.owner, business: cfg.business,
+      mode: cfg.live ? 'live' : 'demo', owner: cfg.owner, business: cfg.business, browserVoice: cfg.browserVoice,
       calls, messages, contacts, appointments,
       connections: { phoneIn: cfg.phoneIn, phoneOut: cfg.phoneOut, whatsapp: cfg.whatsapp, whatsappCalls: cfg.whatsappCalls,
         google, googleSetup: cfg.googleSetup, whatsappProvider: cfg.messaging },
     });
+  });
+
+  app.post('/api/browser-voice', async (req, res) => {
+    if (!cfg.browserVoice || req.get('origin') !== cfg.origin) throw issue('Browser voice is unavailable here.', 403);
+    const ticket = randomBytes(24).toString('hex');
+    await db.put('settings', 'browser-ticket', { ticket, expires: Date.now() + 60000, used: false });
+    res.json({ path: '/media/browser', ticket });
   });
 
   app.put('/api/contacts', async (req, res) => {
@@ -311,6 +319,16 @@ export function createDesk(cfg = config(), options = {}) {
 
   async function upgrade(req, socket, head) {
     const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/media/browser') {
+      if (!cfg.browserVoice || req.headers.origin !== cfg.origin) return socket.destroy();
+      const protocol = req.headers['sec-websocket-protocol'];
+      if (typeof protocol !== 'string' || !/^jarvis\.[a-f0-9]{48}$/.test(protocol)) return socket.destroy();
+      const ticket = protocol.slice(7);
+      const accepted = await db.updateIf('settings', 'browser-ticket',
+        row => !row.used && row.expires > Date.now() && same(row.ticket, ticket), { used: true, ticket: '' });
+      if (!accepted) return socket.destroy();
+      return wss.handleUpgrade(req, socket, head, ws => bridgeBrowserVoice(ws, cfg, options.browserConnect));
+    }
     if (url.pathname === '/health' && cfg.live) {
       if (!same(req.headers.authorization, 'Bearer ' + cfg.operatorToken)) return socket.destroy();
       return wss.handleUpgrade(req, socket, head, ws => {

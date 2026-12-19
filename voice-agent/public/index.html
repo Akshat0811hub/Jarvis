@@ -25,7 +25,7 @@
     <div id="notice" class="notice" role="status" hidden></div>
     <section class="page" id="overview">
       <div class="hero">
-        <div class="hero-copy"><p class="eyebrow">YOUR AI ASSISTANT</p><h1>Voice Desk</h1><p>Manage calls, follow-ups and messages from one place.</p><button class="button mint" id="preview-voice">▷ &nbsp; Play sample greeting</button></div>
+        <div class="hero-copy"><p class="eyebrow">YOUR AI ASSISTANT</p><h1>Voice Desk</h1><p>Manage calls, follow-ups and messages from one place.</p><div class="buttons"><button class="button mint" id="talk-voice" aria-pressed="false" hidden>Talk to Jarvis</button><button class="button mint" id="preview-voice">▷ &nbsp; Play sample greeting</button></div><div id="voice-status" class="voice-status" role="status"></div></div>
         <div class="wave-wrap" aria-hidden="true"><div class="wave" id="wave"></div></div>
       </div>
       <div class="metrics">
@@ -100,6 +100,7 @@
       <div class="split">
         <article class="panel"><div class="panel-header"><div><h2>Provider status</h2><p>Availability in this workspace</p></div></div><div id="all-connections"></div></article>
         <article class="panel form-panel"><h2>Google Workspace</h2><p>Connect Gmail and Calendar with a dedicated Google account.</p><button id="google" class="button primary">Connect Google</button></article>
+        <article class="panel form-panel"><h2>Airtel SIM forwarding</h2><p>Test an incoming call on your Jarvis business number. Then select <strong>When unanswered</strong> for your Airtel SIM in the phone’s call forwarding settings and enter that verified number.</p><a class="text-link" href="https://www.airtel.in/blog/airtel-app/call-forwarding-in-airtel/" target="_blank" rel="noopener noreferrer">Airtel forwarding guide ↗</a></article>
       </div>
     </section>
   </main>

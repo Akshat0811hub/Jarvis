@@ -47,6 +47,7 @@ export const config = (env = process.env) => {
   const data = resolve(v('DATA_DIR', 'data'), live ? 'live' : 'demo');
   return {
     live, vercel, origin, operatorToken, host, port, timeout, messaging, exotel, twilio, meta, google, ai, data,
+    browserVoice: Boolean(live && (vercel || v('AI_GATEWAY_API_KEY'))),
     owner: v('OWNER_NAME', 'Akshat'), business: v('BUSINESS_NAME', 'Jarvis'),
     phoneIn: Boolean(live && streamToken && ai.key),
     phoneOut: Boolean(live && streamToken && ai.key && exotel.account && exotel.key && exotel.token && exotel.number && exotel.outbound),
