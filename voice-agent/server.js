@@ -9,7 +9,8 @@ import { openStore } from './lib/store.js';
 import { openBlobStore } from './lib/blob-store.js';
 import { phone, email, str, issue, same } from './lib/input.js';
 import { providers, storeWhatsAppInbound, inWhatsAppWindow } from './lib/providers.js';
-import { bridgeAudio } from './lib/realtime.js';
+import { bridgeWhatsAppAudio } from './lib/realtime.js';
+import { createAirtelSip } from './lib/airtel-sip.js';
 import { bridgeBrowserVoice } from './lib/browser-voice.js';
 
 const publicDir = fileURLToPath(new URL('./public/', import.meta.url));
@@ -65,6 +66,7 @@ function seedDemo(db) {
 export function createDesk(cfg = config(), options = {}) {
   const db = options.db || (cfg.vercel ? openBlobStore() : openStore(cfg.data));
   const integr = options.providers || providers(cfg, db);
+  const airtel = createAirtelSip(cfg, db, integr, { client: options.sipClient, connect: options.sipConnect });
   if (!cfg.live) seedDemo(db);
   const app = express();
   const server = createServer(app);
@@ -106,7 +108,7 @@ export function createDesk(cfg = config(), options = {}) {
     res.json({
       mode: cfg.live ? 'live' : 'demo', owner: cfg.owner, business: cfg.business, browserVoice: cfg.browserVoice,
       calls, messages, contacts, appointments,
-      connections: { phoneIn: cfg.phoneIn, phoneOut: cfg.phoneOut, whatsapp: cfg.whatsapp, whatsappCalls: cfg.whatsappCalls,
+      connections: { phoneIn: cfg.phoneIn, phoneOut: cfg.phoneOut, airtelNumber: cfg.airtel.number, whatsapp: cfg.whatsapp, whatsappCalls: cfg.whatsappCalls,
         google, googleSetup: cfg.googleSetup, whatsappProvider: cfg.messaging },
     });
   });
@@ -141,7 +143,7 @@ export function createDesk(cfg = config(), options = {}) {
     if (previous) return res.json(previous);
     const contact = await db.get('contacts', number);
     if (!contact || contact.doNotCall || !contact.phoneConsent) throw issue('This contact has no saved permission for automated callbacks.', 409);
-    if (cfg.live && channel === 'phone' && !cfg.phoneOut) throw issue('Outbound Exotel calling is disabled or incomplete.', 409);
+    if (cfg.live && channel === 'phone' && !cfg.phoneOut) throw issue('Outbound calling needs Airtel SIP enabled for your number.', 409);
     if (cfg.live && channel === 'whatsapp') {
       if (!cfg.whatsappCalls) throw issue('WhatsApp Business Calling is not configured.', 409);
       const grant = await db.get('wa-call-permissions', number);
@@ -158,7 +160,7 @@ export function createDesk(cfg = config(), options = {}) {
       }));
     }
     try {
-      const sid = channel === 'phone' ? await integr.phoneCall(call) : await integr.whatsappCall(call);
+      const sid = channel === 'phone' ? await airtel.outbound(call) : await integr.whatsappCall(call);
       await db.update('calls', call.id, { providerId: sid });
       await updateStatus(db, call.id, 'submitted');
       res.status(201).json(await db.get('calls', call.id));
@@ -301,9 +303,8 @@ export function createDesk(cfg = config(), options = {}) {
     res.sendStatus(204);
   });
 
-  app.post('/hooks/exotel/:token/:id', async (req, res) => {
-    if (!cfg.phoneOut || !same(req.params.token, cfg.exotel.streamToken)) throw issue('Invalid Exotel callback.', 403);
-    await updateStatus(db, req.params.id, mapStatus(req.body.Status || req.body.CallStatus || req.body.EventType));
+  app.post('/hooks/airtel/sip', async (req, res) => {
+    await airtel.incoming(req.rawBody, req.headers);
     res.sendStatus(204);
   });
 
@@ -338,24 +339,23 @@ export function createDesk(cfg = config(), options = {}) {
     }
     const [, base, provider, token, id, ...rest] = url.pathname.split('/');
     if (base !== 'media' || rest.length || !token) return socket.destroy();
-    const ticket = provider === 'twilio' && cfg.whatsappCalls && !id && await db.take('stream-tickets', token);
-    const exotel = provider === 'exotel' && cfg.phoneIn && same(token, cfg.exotel.streamToken) &&
-      (!id || (cfg.phoneOut && uuidPattern.test(id) && (await db.get('calls', id))?.channel === 'phone'));
-    if (!exotel && (!ticket || ticket.expires < Date.now() || id)) return socket.destroy();
+    if (provider !== 'twilio' || !cfg.whatsappCalls || id || !/^[a-f0-9]{48}$/.test(token)) return socket.destroy();
+    const ticket = await db.take('stream-tickets', token);
+    if (!ticket || ticket.expires < Date.now()) return socket.destroy();
 
     wss.handleUpgrade(req, socket, head, ws => {
-      bridgeAudio({ socket: ws, cfg, db, providers: integr, provider, connect: options.connect,
+      bridgeWhatsAppAudio({ socket: ws, cfg, db, providers: integr, connect: options.connect,
         async identify(start) {
-          const sid = str(ticket ? start.callSid : start.call_sid, 100);
-          if (!sid || (ticket && sid !== ticket.sid)) return null;
-          const key = ticket?.callId || id || 'exotel-' + sid;
+          const sid = str(start.callSid, 100);
+          if (!sid || sid !== ticket.sid) return null;
+          const key = ticket.callId;
           if (active.has(key)) return null;
           let call = await db.get('calls', key);
           if (call?.audioStarted || (call && terminal.has(call.status))) return null;
           if (!call) {
             await db.insert('calls', key, {
-              channel: ticket ? 'whatsapp' : 'phone', direction: 'inbound',
-              number: ticket?.number || phone(start.from), status: 'in_progress',
+              channel: 'whatsapp', direction: 'inbound',
+              number: ticket.number, status: 'in_progress',
             });
           }
           const accepted = await db.updateIf('calls', key, row => !row.audioStarted && !terminal.has(row.status),

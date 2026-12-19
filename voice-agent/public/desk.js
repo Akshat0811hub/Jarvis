@@ -134,7 +134,7 @@ function render() {
   showList('all-calls', state.calls, callRow, 'No calls yet.');
   const { connections: c } = state;
   const connections = [
-    ['Regular phone', (c.phoneIn ? 'Exotel inbound enabled' : 'Exotel inbound') + ' · ' + (c.phoneOut ? 'Outbound enabled' : 'Outbound off'), 'phone', c.phoneIn],
+    ['Airtel phone', (c.airtelNumber || 'Same-number SIP') + ' · ' + (c.phoneIn ? 'Incoming configured' : 'Incoming off') + ' · ' + (c.phoneOut ? 'Outgoing configured' : 'Outgoing off'), 'phone', c.phoneIn || c.phoneOut],
     ['WhatsApp messaging', c.whatsappProvider === 'twilio' ? 'Twilio Messaging' : 'Meta Cloud API', 'whatsapp', c.whatsapp],
     ['WhatsApp calls', 'Twilio Business Calling', 'whatsapp', c.whatsappCalls],
     ['Gmail and Calendar', 'Google Workspace', 'email', c.google],

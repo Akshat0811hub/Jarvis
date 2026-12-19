@@ -22,11 +22,11 @@ const tool = (name, description, properties = {}) => ({
   parameters: { type: 'object', properties, required: Object.keys(properties), additionalProperties: false },
 });
 
-export async function createCallTools({ cfg, db, providers, call, onTransfer }) {
+export async function createCallTools({ cfg, db, providers, call }) {
   const tools = [
     tool('save_call_note', 'Save a concise factual note for the owner. Omit private credentials and payment information.',
       { name: textParameter, summary: textParameter, next_step: textParameter }),
-    tool('request_human', 'Use when the caller requests a human. Transfer if configured, or record a callback request.'),
+    tool('request_human', 'Record a request for a human callback.'),
     tool('request_no_calls', 'Save the caller’s request to stop receiving automated calls.'),
   ];
   if (await providers.connected()) {
@@ -66,11 +66,6 @@ export async function createCallTools({ cfg, db, providers, call, onTransfer }) 
         return { saved: true };
       }
       if (name === 'request_human') {
-        if (call.channel === 'phone' && call.direction === 'inbound' && cfg.exotel.handoff) {
-          onTransfer();
-          await db.update('calls', call.id, { nextStep: 'Human transfer requested.' });
-          return { transfer: 'queued', say: 'I’ll try to connect you now.' };
-        }
         await db.update('calls', call.id, { nextStep: 'Human callback requested.' });
         return { transfer: 'unavailable', callbackRequested: true };
       }
@@ -97,14 +92,13 @@ const send = (socket, message) => {
 };
 const unpack = data => { try { return JSON.parse(data.toString()); } catch { return null; } };
 
-export function bridgeAudio({ socket, cfg, db, providers, identify, provider, onClose, connect }) {
-  const twilio = provider === 'twilio';
-  const format = twilio ? { type: 'audio/pcmu' } : { type: 'audio/pcm', rate: 24000 };
-  const bytesPerMs = twilio ? 8 : 48;
+export function bridgeWhatsAppAudio({ socket, cfg, db, providers, identify, onClose, connect }) {
+  const format = { type: 'audio/pcmu' };
+  const bytesPerMs = 8;
   let stream, call, voice, functions;
-  let ready = false, ended = false, transfer = false, providerEnded = false, starting = false;
+  let ready = false, ended = false, starting = false;
   let pending = [];
-  let playback, transferAfter;
+  let playback;
   let markNumber = 0;
   const marks = new Map();
   const seenTools = new Set();
@@ -112,9 +106,9 @@ export function bridgeAudio({ socket, cfg, db, providers, identify, provider, on
   const timers = [];
   const later = (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref(); timers.push(timer); return timer; };
   const startDeadline = later(() => finish('stream_unavailable'), 8000);
-  later(() => finish(transfer ? 'handoff_requested' : 'completed'), cfg.timeout * 1000);
+  later(() => finish('completed'), cfg.timeout * 1000);
 
-  const tel = (event, values = {}) => send(socket, { event, [twilio ? 'streamSid' : 'stream_sid']: stream, ...values });
+  const tel = (event, values = {}) => send(socket, { event, streamSid: stream, ...values });
   const ai = event => send(voice, event);
 
   function finish(status) {
@@ -130,7 +124,6 @@ export function bridgeAudio({ socket, cfg, db, providers, identify, provider, on
       if (cfg.vercel) waitUntil(saved);
     }
     try {
-      if (!providerEnded && stream && !twilio) tel('stop');
       socket.close();
       voice?.close();
     } finally {
@@ -158,16 +151,11 @@ export function bridgeAudio({ socket, cfg, db, providers, identify, provider, on
       item.buffer = item.buffer.subarray(frame);
     }
     if (!ended && complete && item.buffer.length) {
-      // Exotel expects complete 20 ms frames. Mu-law silence is 0xff.
-      const tail = Buffer.alloc(frame, twilio ? 255 : 0);
+      const tail = Buffer.alloc(frame, 255);
       item.buffer.copy(tail);
       item.buffer = Buffer.alloc(0);
       enqueueAudio(tail, item);
     }
-  }
-
-  function finishTransfer() {
-    if (transfer && playback?.complete && playback.id !== transferAfter && playback.heard >= playback.sent) finish('handoff_requested');
   }
 
   function interrupt() {
@@ -228,7 +216,6 @@ export function bridgeAudio({ socket, cfg, db, providers, identify, provider, on
     if (event.type === 'response.output_audio.done' && playback?.id === event.item_id) {
       playback.complete = true;
       flushItem(playback, true);
-      finishTransfer();
     }
     if (event.type === 'input_audio_buffer.speech_started') interrupt();
     if (event.type === 'response.done') void handleResponse(event.response);
@@ -242,11 +229,9 @@ export function bridgeAudio({ socket, cfg, db, providers, identify, provider, on
   async function start(payload) {
     if (starting) return;
     starting = true;
-    const goodFormat = twilio ?
-      payload.start?.mediaFormat?.encoding === 'audio/x-mulaw' &&
-      Number(payload.start.mediaFormat.sampleRate) === 8000 && Number(payload.start.mediaFormat.channels) === 1 :
-      Number(payload.start?.media_format?.sample_rate) === 24000;
-    stream = twilio ? payload.streamSid : payload.stream_sid;
+    const goodFormat = payload.start?.mediaFormat?.encoding === 'audio/x-mulaw' &&
+      Number(payload.start.mediaFormat.sampleRate) === 8000 && Number(payload.start.mediaFormat.channels) === 1;
+    stream = payload.streamSid;
     if (!goodFormat || !stream) return finish('unsupported_audio');
     call = await identify(payload.start);
     if (ended) {
@@ -257,11 +242,7 @@ export function bridgeAudio({ socket, cfg, db, providers, identify, provider, on
     if (!call) return finish('unrecognized_call');
     clearTimeout(startDeadline);
     const connectDeadline = later(() => { if (!ready) finish('voice_unavailable'); }, 8000);
-    functions = await createCallTools({ cfg, db, providers, call, onTransfer: () => {
-      transferAfter = playback?.id;
-      transfer = true;
-      later(() => finish('handoff_requested'), 8000);
-    } });
+    functions = await createCallTools({ cfg, db, providers, call });
     if (ended) return;
     const root = 'wss://api.openai.com/v1/realtime?model=' + encodeURIComponent(cfg.ai.model);
     const options = { headers: { Authorization: 'Bearer ' + cfg.ai.key }, handshakeTimeout: 7000, maxPayload: 1024 * 1024 };
@@ -296,15 +277,13 @@ export function bridgeAudio({ socket, cfg, db, providers, identify, provider, on
       const mark = marks.get(event.mark?.name);
       marks.delete(event.mark?.name);
       if (mark) mark.item.heard = mark.ms;
-      finishTransfer();
     }
     if (event?.event === 'stop') {
-      providerEnded = true;
-      finish(transfer ? 'handoff_requested' : 'completed');
+      finish('completed');
     }
   });
   socket.on('error', () => finish('stream_disconnected'));
-  socket.on('close', () => { providerEnded = true; finish(ready ? 'completed' : 'stream_disconnected'); });
+  socket.on('close', () => finish(ready ? 'completed' : 'stream_disconnected'));
 }
 
 export const newCallId = () => randomUUID();

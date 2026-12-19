@@ -6,13 +6,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import WebSocket from 'ws';
+import OpenAI from 'openai';
 import twilio from 'twilio';
 import { createDesk } from '../server.js';
 import { config } from '../lib/config.js';
 import { providers } from '../lib/providers.js';
 
 const operator = 'o'.repeat(40);
-const stream = 'e'.repeat(40);
 const number = '+919000000701';
 const publicOrigin = 'https://voice.example.com';
 const twilioToken = 'test-twilio-token';
@@ -148,48 +148,22 @@ test('Twilio WhatsApp permission webhook and single-use stream path', async t =>
   await until(() => voice?.sent.length);
   assert.equal(voice.sent[0].session.audio.input.format.type, 'audio/pcmu');
   assert.equal(d.db.get('calls', 'twilio-CA-inbound').direction, 'inbound');
-  ws.close();
-  await once(ws, 'close');
-  await until(() => d.db.get('calls', 'twilio-CA-inbound').audioEnded);
-});
-
-test('Exotel PCM bridge registers note, clears playback on interruption and closes the call', async t => {
-  let voice;
-  const d = await desk(t, live({ EXOTEL_STREAM_TOKEN: stream, OPENAI_API_KEY: 'test-ai' }), { connect: () => voice = client() });
-  const ws = new WebSocket(d.base.replace('http:', 'ws:') + '/media/exotel/' + stream + '?sample-rate=24000');
   const output = [];
-  ws.on('message', msg => output.push(JSON.parse(msg)));
-  await once(ws, 'open');
-  const send = fields => ws.send(JSON.stringify(fields));
-  send({ event: 'start', stream_sid: 'MZ1', start: {
-    call_sid: 'CA-test', from: number, media_format: { sample_rate: '24000' },
-  } });
-  await until(() => voice?.sent.length);
-  assert.equal(voice.sent[0].session.audio.output.format.rate, 24000);
+  ws.on('message', raw => output.push(JSON.parse(raw.toString())));
   voice.receive({ type: 'session.updated' });
-  send({ event: 'media', media: { payload: 'AAA=' } });
-  await until(() => voice.sent.some(event => event.type === 'input_audio_buffer.append'));
   voice.receive({ type: 'response.output_audio.delta', item_id: 'item-1', content_index: 0,
-    delta: Buffer.alloc(4800).toString('base64') });
+    delta: Buffer.alloc(800).toString('base64') });
   const mark = await until(() => output.find(event => event.event === 'mark'));
-  send({ event: 'mark', mark: mark.mark });
+  ws.send(JSON.stringify({ event: 'mark', mark: mark.mark }));
   voice.receive({ type: 'response.output_audio.delta', item_id: 'item-1', content_index: 0,
-    delta: Buffer.alloc(4800).toString('base64') });
+    delta: Buffer.alloc(800).toString('base64') });
   await until(() => output.filter(event => event.event === 'mark').length === 2);
   voice.receive({ type: 'input_audio_buffer.speech_started' });
   await until(() => output.some(event => event.event === 'clear'));
   assert.equal(voice.sent.find(event => event.type === 'conversation.item.truncate').audio_end_ms, 100);
-  const tool = { type: 'function_call', name: 'save_call_note', call_id: 'tool-1',
-    arguments: JSON.stringify({ name: 'Test caller', summary: 'Requested a demo.', next_step: 'Arrange a callback.' }),
-  };
-  voice.receive({ type: 'response.done', response: { status: 'cancelled', output: [tool] } });
-  assert.equal(d.db.get('calls', 'exotel-CA-test').summary, undefined);
-  voice.receive({ type: 'response.done', response: { status: 'completed', output: [tool] } });
-  await until(() => voice.sent.some(event => event.item?.call_id === 'tool-1'));
-  assert.equal(d.db.get('calls', 'exotel-CA-test').summary, 'Requested a demo.');
-  send({ event: 'stop' });
+  ws.close();
   await once(ws, 'close');
-  assert.equal(d.db.get('calls', 'exotel-CA-test').status, 'completed');
+  await until(() => d.db.get('calls', 'twilio-CA-inbound').audioEnded);
 });
 
 test('Google refresh, Gmail compose and booking use provider responses', async t => {
@@ -263,4 +237,78 @@ test('browser voice authenticates, accepts one ticket, and relays microphone aud
   ws.close();
   await once(ws, 'close');
   assert.equal(d.db.list('calls').length, 0);
+});
+
+test('Airtel SIP only accepts the configured mobile number and uses it for outbound caller ID', async t => {
+  const secretBytes = Buffer.from('unit-test webhook secret with length');
+  const secret = 'whsec_' + secretBytes.toString('base64');
+  const ownNumber = '+919000000601';
+  const sdk = new OpenAI({ apiKey: 'mock-airtel', webhookSecret: secret });
+  const accepted = [], rejected = [], dialed = [];
+  const attached = new Map();
+  sdk.live.sessions.accept = async (id, body) => { accepted.push({ id, body }); };
+  sdk.live.sessions.reject = async (id, body) => { rejected.push({ id, body }); };
+  sdk.live.sessions.hangup = async () => {};
+  sdk.live.create = async body => {
+    dialed.push(body);
+    return { session: { id: 'live_outbound' }, transport: { type: 'sip' } };
+  };
+  const d = await desk(t, live({
+    OPENAI_API_KEY: 'mock-airtel', OPENAI_WEBHOOK_SECRET: secret,
+    AIRTEL_NUMBER: ownNumber, AIRTEL_SIP_INBOUND: 'true', AIRTEL_SIP_OUTBOUND: 'true',
+    AIRTEL_SIP_PROVIDER_URL: 'sips:voice.provider.example:5061', AIRTEL_SIP_USERNAME: 'owner',
+    AIRTEL_SIP_PASSWORD: 'mock-password',
+  }), {
+    sipClient: sdk, sipConnect(url) {
+      const socket = client();
+      attached.set(url.split('/').at(-2), socket);
+      return socket;
+    },
+  });
+  function postTo(id, target, valid = true) {
+    const stamp = Math.floor(Date.now() / 1000);
+    const eventId = 'evt-' + id;
+    const body = JSON.stringify({
+      id: eventId, type: 'live.transport.incoming', data: {
+        type: 'sip', session_id: id, sip_headers: [
+          { name: 'From', value: '<sip:' + number + '@carrier.example>' },
+          { name: 'To', value: '<sip:' + target + '@carrier.example>' },
+        ],
+      },
+    });
+    const signature = createHmac('sha256', secretBytes).update(eventId + '.' + stamp + '.' + body).digest('base64');
+    return fetch(d.base + '/hooks/airtel/sip', { method: 'POST', body, headers: {
+      'content-type': 'application/json', 'webhook-id': eventId,
+      'webhook-timestamp': String(stamp), 'webhook-signature': 'v1,' + (valid ? signature : 'invalid'),
+    } });
+  }
+
+  assert.equal((await postTo('live_bad', ownNumber, false)).status, 403);
+  assert.equal((await postTo('live_wrong_number', number)).status, 204);
+  assert.equal(rejected[0].body.status_code, 404);
+  assert.equal((await postTo('live_inbound', ownNumber)).status, 204);
+  assert.equal((await postTo('live_inbound', ownNumber)).status, 204);
+  assert.equal(accepted.length, 1);
+  assert.equal(accepted[0].body.session.store, false);
+  const inbound = await until(() => attached.get('live_inbound'));
+  inbound.receive({ type: 'transport.answered' });
+  inbound.receive({ type: 'response.event', delegation_id: 'd1', event: { type: 'response.created', response: { id: 'r1' } } });
+  inbound.receive({ type: 'response.event', delegation_id: 'd1', event: { type: 'response.output_item.done',
+    item: { type: 'function_call', name: 'save_call_note', call_id: 'note', arguments: '{"name":"Caller","summary":"Asked for a callback.","next_step":"Call later."}' },
+  } });
+  inbound.receive({ type: 'response.event', delegation_id: 'd1', event: { type: 'response.completed', response: { id: 'r1' } } });
+  await until(() => inbound.sent.some(event => event.type === 'response.create'));
+  inbound.receive({ type: 'session.closed', reason: 'remote_hangup' });
+  await until(() => d.db.get('calls', 'airtel-live_inbound')?.status === 'completed');
+  assert.equal(d.db.get('calls', 'airtel-live_inbound').summary, 'Asked for a callback.');
+
+  const call = { number, channel: 'phone', objective: 'Confirm availability.', requestId: randomUUID() };
+  assert.equal((await d.api('calls', 'POST', call)).status, 409);
+  await d.api('contacts', 'PUT', { name: 'Caller', number, phoneConsent: true });
+  assert.equal((await d.api('calls', 'POST', call)).status, 201);
+  assert.equal(dialed[0].transport.trunk.caller_number, ownNumber);
+  assert.equal(dialed[0].transport.destination, number);
+  const outbound = await until(() => attached.get('live_outbound'));
+  outbound.receive({ type: 'transport.failed' });
+  await until(() => d.db.get('calls', call.requestId)?.status === 'failed');
 });

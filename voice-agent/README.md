@@ -22,13 +22,13 @@ Connect a **private Vercel Blob** store to the project's Production environment.
 
 Private Blob stores live records across function instances. Local runs still use SQLite. Vercel uses the same WebSocket routes as the standalone process. On Vercel, individual calls are limited to 270 seconds to leave room below the 300-second Function limit. The provider credentials below are still required to make or answer calls and exchange messages.
 
-On Android, open the production URL in Chrome, enter the operator token, and use Chrome's **Add to home screen** shortcut. The shortcut opens Voice Desk. To route incoming calls from your mobile number, first verify inbound calls on your Exotel number and then configure forwarding through your SIM provider.
+On Android, open the production URL in Chrome, enter the operator token, and use Chrome's **Add to home screen** shortcut. The shortcut opens Voice Desk. To use your existing Airtel number for calls, arrange the same-number SIP routing below.
 
 [Vercel Express deployment](https://vercel.com/docs/frameworks/backend/express) · [Vercel WebSockets](https://vercel.com/docs/functions/websockets) · [Vercel Blob](https://vercel.com/docs/vercel-blob)
 
 ## Connect a live account
 
-1. Copy `.env.example` to `.env` in `voice-agent`. Set `APP_MODE=live`, `PUBLIC_ORIGIN`, `OPENAI_API_KEY` and `OPERATOR_TOKEN`. Generate a different URL-safe token for Exotel if needed. Keep these values out of Git and webhook access logs.
+1. Copy `.env.example` to `.env` in `voice-agent`. Set `APP_MODE=live`, `PUBLIC_ORIGIN`, `OPENAI_API_KEY` and `OPERATOR_TOKEN`. Keep these values out of Git and webhook access logs.
 2. For a standalone deployment, run one Node process with a persistent private data volume and an HTTPS reverse proxy that forwards WebSocket upgrades. The public origin must match the configured origin, without a path. Keep the Android and Windows companion on their existing network.
 
    ```powershell
@@ -43,15 +43,15 @@ Unlock the live dashboard on a secure origin, select **Talk to Jarvis**, and all
 
 The browser sends microphone audio through the private Voice Desk WebSocket to AI Gateway. Browser conversations do not place calls, access the inbox, or save a transcript in Voice Desk.
 
-### Regular phone calls in India
+### Calls on your existing Airtel number
 
-- Enable AgentStream on an Exotel business number. For incoming calls, assign the number to a flow with a Voicebot applet. Use `wss://YOUR_DOMAIN/media/exotel/YOUR_EXOTEL_STREAM_TOKEN?sample-rate=24000` for bidirectional audio. Add a Connect applet after the bot if you want the flow to attempt a human transfer when the agent ends its stream, and set `EXOTEL_INBOUND_HANDOFF=true` after testing that path. The Connect applet also handles a failed or disconnected bot stream according to your flow.
-- Enter the Exotel account credentials and caller ID for outgoing calls. Before enabling `ENABLE_PHONE_OUTBOUND`, coordinate the applicable A2P declaration, registration and caller ID assignment with your provider. Save the contact’s callback permission on its record.
-- The service opens an OpenAI Realtime session for the call. The model can save a short summary, collect requests for a callback, and record requests to stop automated calls. With Google configured, it can check availability. Set `VOICE_BOOKING=true` to allow confirmed inbound bookings on the designated calendar. This saves a calendar event without sending an invitation.
+An ordinary Airtel mobile SIM does not expose call audio to Jarvis on Android or Vercel. Ask Airtel Business whether it can provision your **exact existing mobile number** for SIP termination and authorize the same number as the outgoing caller ID. Airtel's published business SIP product does not establish eligibility for an existing mobile SIM. If Airtel cannot provision your number, this same-number integration cannot be activated. Do not turn on SIM forwarding for this setup.
 
-For an Airtel SIM, test an incoming call to the Exotel number before configuring **Forward when unanswered** for the Airtel SIM. Keep your existing SIM number as the public contact number and enter the tested business number as the forwarding destination. Leave other forwarding modes as they were. Verify that the handset rings normally before an unanswered call transfers to Jarvis. [Airtel forwarding guide](https://www.airtel.in/blog/airtel-app/call-forwarding-in-airtel/)
+- **Incoming calls.** In your OpenAI project, enable GPT-Live SIP and create a webhook subscribed to `live.transport.incoming` at `https://YOUR_DOMAIN/hooks/airtel/sip`. Set `OPENAI_API_KEY`, `OPENAI_WEBHOOK_SECRET` and your `AIRTEL_NUMBER` in E.164 format. Have Airtel route just that number to `sip:YOUR_OPENAI_PROJECT_ID@sip-in.api.openai.com;transport=tls` if the carrier's SIP hosts are in India. Ask the carrier to keep your number in the SIP `To` header. After provisioning, enable `AIRTEL_SIP_INBOUND` and test a call to your usual number.
+- **Outgoing calls.** Use the TLS SIP endpoint and Digest credentials that Airtel issues for the number. Set `AIRTEL_SIP_PROVIDER_URL`, `AIRTEL_SIP_USERNAME` and `AIRTEL_SIP_PASSWORD`. Confirm authorized caller ID and applicable automated commercial-call requirements with Airtel before setting `AIRTEL_SIP_OUTBOUND=true`. Save the recipient's callback permission on the contact record.
+- **Call experience.** The agent identifies itself, can save a short note or request a human callback, and can check an authorized Google calendar. Set `VOICE_BOOKING=true` to allow confirmed inbound calendar bookings. This saves a calendar event without sending an invitation. SIP sessions are capped at four minutes to fit within the Vercel function deadline.
 
-[Exotel setup](https://developer.exotel.com/docs/getting-started/quickstart-voice-bot) · [OpenAI Realtime](https://developers.openai.com/api/docs/guides/realtime-conversations) · [TRAI commercial communications regulations](https://www.trai.gov.in/sites/default/files/2026-11/CR_10112026.pdf#page=13)
+[Airtel Business SIP](https://www.airtel.in/b2b/sip-trunk) · [OpenAI GPT-Live SIP](https://developers.openai.com/api/docs/guides/voice-sip?api=realtime) · [TRAI commercial communications regulations](https://www.trai.gov.in/sites/default/files/2026-11/CR_10112026.pdf#page=13)
 
 ### WhatsApp messages and calls
 
@@ -76,7 +76,7 @@ Enable the Gmail and Calendar APIs on a Google Cloud project. Create a web OAuth
 ## Data and verification
 
 - Local demo and live data use separate SQLite databases under `DATA_DIR`. Vercel uses its connected private Blob store for live data. Both hold messages, call notes, opt-in records and the Google refresh token. Restrict storage access and back up live records.
-- Audio is sent to the configured providers in real time. This service requests no Exotel call recording and does not store raw audio or transcripts. A call that ends before the model saves a note may have a blank summary. The sample greeting is browser speech.
+- Audio is sent to the configured providers in real time. Voice Desk does not store raw audio or transcripts. A call that ends before the model saves a note may have a blank summary. The sample greeting is browser speech.
 - The dashboard records outbound provider submissions. A submitted status is not proof of delivery. If a provider response times out, inspect its activity before placing another call or sending the message again.
 - WhatsApp media messages appear as placeholders. Gmail on this version imports snippets on demand. Sending email and WhatsApp messages is initiated from the dashboard.
 - The tests use local data plus mocked provider connections. An actual carrier call, a WhatsApp call or message, and Google account access each need a live smoke test with your own accounts.

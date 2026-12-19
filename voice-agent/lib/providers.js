@@ -12,7 +12,7 @@ const calendarRoot = 'https://www.googleapis.com/calendar/v3';
 const oneDay = 86400000;
 
 export function providers(cfg, db) {
-  const { exotel, twilio, meta, google } = cfg;
+  const { twilio, meta, google } = cfg;
   const twilioRoot = 'https://api.twilio.com/2010-04-01/Accounts/' + encodeURIComponent(twilio.account);
   const metaRoot = 'https://graph.facebook.com/' + encodeURIComponent(meta.version) + '/' + encodeURIComponent(meta.phone);
   const callback = cfg.origin + '/oauth/google/callback';
@@ -57,20 +57,6 @@ export function providers(cfg, db) {
 
   return {
     connected,
-    async phoneCall(call) {
-      const stream = cfg.origin.replace(/^https:/, 'wss:') + '/media/exotel/' + exotel.streamToken + '/' + call.id + '?sample-rate=24000';
-      const status = cfg.origin + '/hooks/exotel/' + exotel.streamToken + '/' + call.id;
-      const fields = new FormData();
-      for (const [key, value] of Object.entries({
-        From: call.number, CallerId: exotel.number, StreamUrl: stream, StreamType: 'bidirectional',
-        TimeLimit: cfg.timeout, Record: 'false', StatusCallback: status,
-      })) fields.append(key, value);
-      for (const event of ['ringing', 'answered', 'terminal']) fields.append('StatusCallbackEvents[]', event);
-      const url = exotel.base + '/v1/Accounts/' + encodeURIComponent(exotel.account) + '/Calls/connect.json';
-      const result = await json(url, post(basic(exotel.key, exotel.token), fields), 'Exotel');
-      if (!result.Call?.Sid) throw issue('Exotel did not return a call ID. Check provider activity.', 502);
-      return result.Call.Sid;
-    },
     async whatsappCall(call) {
       const result = await json(twilioRoot + '/Calls.json', post(basic(twilio.account, twilio.token), form({
         To: 'whatsapp:' + call.number, From: 'whatsapp:' + twilio.number,
