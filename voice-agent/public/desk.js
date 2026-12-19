@@ -1,6 +1,7 @@
 const $ = id => document.getElementById(id);
 let state;
 let noticeTimeout;
+let lastRefresh = 0;
 let token = sessionStorage.getItem('jarvis-operator') || '';
 const sections = { overview: 'Overview', calls: 'Calls', inbox: 'Inbox', contacts: 'Contacts', settings: 'Connections' };
 const labels = { phone: 'Phone', whatsapp: 'WhatsApp', email: 'Email', inbound: 'Incoming', outbound: 'Outgoing' };
@@ -170,6 +171,7 @@ function render() {
 
 async function refresh() {
   state = await api('state');
+  lastRefresh = Date.now();
   render();
 }
 
@@ -286,4 +288,9 @@ if (new URLSearchParams(location.search).get('google') === 'connected') {
   history.replaceState(null, '', '/#settings');
   route();
 }
-setInterval(() => { if (state && !$('login').open && !document.hidden) void refresh().catch(() => {}); }, 15000);
+setInterval(() => {
+  if (!state || $('login').open || document.hidden) return;
+  const active = state.calls.some(call => ['queued', 'submitted', 'ringing', 'in_progress'].includes(call.status) &&
+    Date.now() - Date.parse(call.created) < 5 * 60000);
+  if (active || Date.now() - lastRefresh >= 60000) void refresh().catch(() => {});
+}, 10000);

@@ -21,14 +21,14 @@ const tool = (name, description, properties = {}) => ({
   parameters: { type: 'object', properties, required: Object.keys(properties), additionalProperties: false },
 });
 
-export function createCallTools({ cfg, db, providers, call, onTransfer }) {
+export async function createCallTools({ cfg, db, providers, call, onTransfer }) {
   const tools = [
     tool('save_call_note', 'Save a concise factual note for the owner. Omit private credentials and payment information.',
       { name: textParameter, summary: textParameter, next_step: textParameter }),
     tool('request_human', 'Use when the caller requests a human. Transfer if configured, or record a callback request.'),
     tool('request_no_calls', 'Save the caller’s request to stop receiving automated calls.'),
   ];
-  if (providers.connected()) {
+  if (await providers.connected()) {
     tools.push(tool('check_availability', 'Check a specific calendar slot. Start and end are ISO 8601 with UTC offset.',
       { start: textParameter, end: textParameter }));
     if (cfg.google.booking && call.direction === 'inbound') {
@@ -54,23 +54,23 @@ export function createCallTools({ cfg, db, providers, call, onTransfer }) {
     async run(name, args) {
       if (!tools.some(entry => entry.name === name)) throw issue('Tool unavailable.');
       if (name === 'save_call_note') {
-        db.update('calls', call.id, { caller: str(args.name, 120), summary: str(args.summary, 1000), nextStep: str(args.next_step, 350) });
+        await db.update('calls', call.id, { caller: str(args.name, 120), summary: str(args.summary, 1000), nextStep: str(args.next_step, 350) });
         return { saved: true };
       }
       if (name === 'request_no_calls') {
         if (!call.number) return { saved: false, reason: 'No phone number was available.' };
-        const contact = db.get('contacts', call.number) || { number: call.number, name: '', whatsappConsent: false };
-        db.put('contacts', call.number, { ...contact, phoneConsent: false, doNotCall: true });
-        db.update('calls', call.id, { nextStep: 'Caller requested no more automated calls.' });
+        const contact = (await db.get('contacts', call.number)) || { number: call.number, name: '', whatsappConsent: false };
+        await db.put('contacts', call.number, { ...contact, phoneConsent: false, doNotCall: true });
+        await db.update('calls', call.id, { nextStep: 'Caller requested no more automated calls.' });
         return { saved: true };
       }
       if (name === 'request_human') {
         if (call.channel === 'phone' && call.direction === 'inbound' && cfg.exotel.handoff) {
           onTransfer();
-          db.update('calls', call.id, { nextStep: 'Human transfer requested.' });
+          await db.update('calls', call.id, { nextStep: 'Human transfer requested.' });
           return { transfer: 'queued', say: 'I’ll try to connect you now.' };
         }
-        db.update('calls', call.id, { nextStep: 'Human callback requested.' });
+        await db.update('calls', call.id, { nextStep: 'Human callback requested.' });
         return { transfer: 'unavailable', callbackRequested: true };
       }
       const [start, end] = timeWindow(args);
@@ -81,7 +81,7 @@ export function createCallTools({ cfg, db, providers, call, onTransfer }) {
       try {
         const id = createHash('sha256').update([call.id, start, end].join('|')).digest('hex').slice(0, 32);
         const appointment = await providers.book(start, end, 'Jarvis appointment – ' + topic, id);
-        db.update('calls', call.id, { appointment: appointment.start });
+        await db.update('calls', call.id, { appointment: appointment.start });
         return { booked: true, start, end };
       } catch (error) {
         if (error.status === 409) booked = false;
@@ -101,7 +101,7 @@ export function bridgeAudio({ socket, cfg, db, providers, identify, provider, on
   const format = twilio ? { type: 'audio/pcmu' } : { type: 'audio/pcm', rate: 24000 };
   const bytesPerMs = twilio ? 8 : 48;
   let stream, call, voice, functions;
-  let ready = false, ended = false, transfer = false, providerEnded = false;
+  let ready = false, ended = false, transfer = false, providerEnded = false, starting = false;
   let pending = [];
   let playback, transferAfter;
   let markNumber = 0;
@@ -121,10 +121,11 @@ export function bridgeAudio({ socket, cfg, db, providers, identify, provider, on
     ended = true;
     timers.forEach(clearTimeout);
     if (call) {
-      const current = db.get('calls', call.id);
       const patch = { audioEnded: new Date().toISOString(), audioStatus: status };
-      if (current?.status === 'in_progress') patch.status = status;
-      db.update('calls', call.id, patch);
+      void Promise.resolve().then(async () => {
+        const updated = await db.updateIf('calls', call.id, row => row.status === 'in_progress', { ...patch, status });
+        if (!updated) await db.update('calls', call.id, patch);
+      }).catch(() => console.error('Unable to persist the final voice stream status.'));
     }
     try {
       if (!providerEnded && stream && !twilio) tel('stop');
@@ -236,23 +237,30 @@ export function bridgeAudio({ socket, cfg, db, providers, identify, provider, on
     ai({ type: 'input_audio_buffer.append', audio: payload });
   }
 
-  function start(payload) {
-    if (call) return;
+  async function start(payload) {
+    if (starting) return;
+    starting = true;
     const goodFormat = twilio ?
       payload.start?.mediaFormat?.encoding === 'audio/x-mulaw' &&
       Number(payload.start.mediaFormat.sampleRate) === 8000 && Number(payload.start.mediaFormat.channels) === 1 :
       Number(payload.start?.media_format?.sample_rate) === 24000;
     stream = twilio ? payload.streamSid : payload.stream_sid;
     if (!goodFormat || !stream) return finish('unsupported_audio');
-    call = identify(payload.start);
+    call = await identify(payload.start);
+    if (ended) {
+      if (call) await db.updateIf('calls', call.id, row => row.status === 'in_progress', { status: 'stream_disconnected' });
+      onClose?.(call?.id);
+      return;
+    }
     if (!call) return finish('unrecognized_call');
     clearTimeout(startDeadline);
     const connectDeadline = later(() => { if (!ready) finish('voice_unavailable'); }, 8000);
-    functions = createCallTools({ cfg, db, providers, call, onTransfer: () => {
+    functions = await createCallTools({ cfg, db, providers, call, onTransfer: () => {
       transferAfter = playback?.id;
       transfer = true;
       later(() => finish('handoff_requested'), 8000);
     } });
+    if (ended) return;
     const root = 'wss://api.openai.com/v1/realtime?model=' + encodeURIComponent(cfg.ai.model);
     const options = { headers: { Authorization: 'Bearer ' + cfg.ai.key }, handshakeTimeout: 7000, maxPayload: 1024 * 1024 };
     voice = connect ? connect(root, options) : new WebSocket(root, options);
@@ -277,8 +285,8 @@ export function bridgeAudio({ socket, cfg, db, providers, identify, provider, on
   socket.on('message', data => {
     if (ended) return;
     const event = unpack(data);
-    if (event?.event === 'start') start(event);
-    if (event?.event === 'media' && call && typeof event.media?.payload === 'string' && event.media.payload.length <= 32768) {
+    if (event?.event === 'start') void start(event).catch(() => finish('voice_unavailable'));
+    if (event?.event === 'media' && starting && typeof event.media?.payload === 'string' && event.media.payload.length <= 32768) {
       if (ready) append(event.media.payload);
       else if (pending.length < 100) pending.push(event.media.payload);
     }

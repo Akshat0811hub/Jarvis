@@ -20,17 +20,20 @@ export function providers(cfg, db) {
   let refreshing = null;
   let bookings = Promise.resolve();
 
-  const refreshToken = () => db.get('settings', 'google')?.refresh || google.refresh;
-  const connected = () => Boolean(cfg.googleSetup && refreshToken());
+  const refreshToken = async () => (await db.get('settings', 'google'))?.refresh || google.refresh;
+  const connected = async () => Boolean(cfg.googleSetup && await refreshToken());
   const googleExchange = values => json(googleTokenUrl, post({}, form({
     client_id: google.id, client_secret: google.secret, ...values,
   })), 'Google OAuth');
 
   async function googleAccess() {
-    if (!connected()) throw issue('Connect Google first.', 409);
+    if (!cfg.googleSetup) throw issue('Connect Google first.', 409);
     if (access?.expires > Date.now() + 60000) return access.token;
     if (!refreshing) {
-      refreshing = googleExchange({ grant_type: 'refresh_token', refresh_token: refreshToken() })
+      refreshing = refreshToken().then(token => {
+        if (!token) throw issue('Connect Google first.', 409);
+        return googleExchange({ grant_type: 'refresh_token', refresh_token: token });
+      })
         .then(result => {
           if (!result.access_token) throw issue('Google did not issue an access token.', 502);
           access = { token: result.access_token, expires: Date.now() + result.expires_in * 1000 };
@@ -104,10 +107,10 @@ export function providers(cfg, db) {
       }), 'Meta WhatsApp');
       return result.messages?.[0]?.id;
     },
-    startOAuth() {
+    async startOAuth() {
       if (!cfg.googleSetup) throw issue('Configure the Google OAuth client first.', 409);
       const state = randomBytes(32).toString('base64url');
-      db.put('settings', 'google-state', { state, expires: Date.now() + 300000 });
+      await db.put('settings', 'google-state', { state, expires: Date.now() + 300000 });
       const scope = [
         'https://www.googleapis.com/auth/gmail.readonly',
         'https://www.googleapis.com/auth/gmail.send',
@@ -120,12 +123,12 @@ export function providers(cfg, db) {
       });
     },
     async finishOAuth(code, state) {
-      const pending = db.get('settings', 'google-state');
+      const pending = await db.get('settings', 'google-state');
       if (!code || !pending || pending.state !== state || pending.expires < Date.now()) throw issue('Google sign-in request expired or was cancelled.');
-      db.delete('settings', 'google-state');
+      if (!(await db.take('settings', 'google-state'))) throw issue('Google sign-in request already used.');
       const result = await googleExchange({ grant_type: 'authorization_code', code, redirect_uri: callback });
       if (!result.refresh_token) throw issue('Google did not return a refresh token.', 502);
-      db.put('settings', 'google', { refresh: result.refresh_token });
+      await db.put('settings', 'google', { refresh: result.refresh_token });
       access = null;
     },
     async getInbox() {
@@ -169,37 +172,52 @@ export function providers(cfg, db) {
     busy,
     book(start, end, topic, appointmentId) {
       const run = bookings.then(async () => {
-        const existing = db.get('appointments', appointmentId);
+        const existing = await db.get('appointments', appointmentId);
         if (existing) return existing;
-        if (await busy(start, end)) throw issue('Calendar slot is already busy.', 409);
-        const payload = { id: appointmentId, summary: topic, start: { dateTime: start }, end: { dateTime: end } };
-        const saved = cfg.live ? await json(calendarRoot + '/calendars/' + encodeURIComponent(google.calendar) + '/events',
-          applicationJson(await googleAccess(), payload), 'Google Calendar') : { id: appointmentId };
-        return db.put('appointments', appointmentId, { start, end, topic, providerId: saved.id });
+        if (cfg.vercel) {
+          // Claim the requested UTC day across instances before checking availability.
+          const lock = 'calendar-booking';
+          const held = await db.insert('locks', lock, { expires: Date.now() + 45000 }) ||
+            await db.updateIf('locks', lock, row => row.expires < Date.now(), { expires: Date.now() + 45000 });
+          if (!held) throw issue('Another booking is in progress. Check availability again shortly.', 409);
+          try {
+            return await bookSlot(start, end, topic, appointmentId);
+          } finally {
+            await db.take('locks', lock);
+          }
+        }
+        return bookSlot(start, end, topic, appointmentId);
       });
       bookings = run.catch(() => {});
       return run;
     },
   };
+
+  async function bookSlot(start, end, topic, appointmentId) {
+    if (await busy(start, end)) throw issue('Calendar slot is already busy.', 409);
+    const payload = { id: appointmentId, summary: topic, start: { dateTime: start }, end: { dateTime: end } };
+    const saved = cfg.live ? await json(calendarRoot + '/calendars/' + encodeURIComponent(google.calendar) + '/events',
+      applicationJson(await googleAccess(), payload), 'Google Calendar') : { id: appointmentId };
+    return db.put('appointments', appointmentId, { start, end, topic, providerId: saved.id });
+  }
 }
 
-export function storeWhatsAppInbound(db, { id, from, body, date = Date.now() }) {
+export async function storeWhatsAppInbound(db, { id, from, body, date = Date.now() }) {
   const number = phone(from);
   if (!number || !id || !Number.isFinite(date) || date < 0 || date > Date.now() + 300000) return;
-  const message = db.insert('messages', 'wa-' + str(id, 250), {
+  const message = await db.insert('messages', 'wa-' + str(id, 250), {
     channel: 'whatsapp', direction: 'inbound', recipient: number, body: str(body, 4096),
     created: new Date(date).toISOString(),
   });
   if (!message) return;
   if (/^(stop|unsubscribe|opt out)[.!]?$/i.test(message.body)) {
-    const saved = db.get('contacts', number);
-    if (saved) db.update('contacts', number, { whatsappConsent: false });
+    await db.update('contacts', number, { whatsappConsent: false });
   }
-  const current = db.get('whatsapp-window', number);
-  if (date <= Date.now() && (!current || date > current.lastInbound)) {
-    db.put('whatsapp-window', number, { lastInbound: date });
+  if (date <= Date.now()) {
+    await db.insert('whatsapp-window', number, { lastInbound: date }) ||
+      await db.updateIf('whatsapp-window', number, row => date > row.lastInbound, { lastInbound: date });
   }
 }
 
-export const inWhatsAppWindow = (db, number) =>
-  (db.get('whatsapp-window', number)?.lastInbound ?? 0) > Date.now() - oneDay;
+export const inWhatsAppWindow = async (db, number) =>
+  ((await db.get('whatsapp-window', number))?.lastInbound ?? 0) > Date.now() - oneDay;

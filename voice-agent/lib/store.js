@@ -31,10 +31,16 @@ export function openStore(directory) {
     insert: (kind, id, value) => write(insert, kind, id, value),
     list: (kind, limit = 60) => many.all(kind, limit).map(unpack),
     delete: (kind, id) => remove.run(kind, id),
-    update(kind, id, values) {
+    take(kind, id) {
       const before = get(kind, id);
-      return before && write(put, kind, id, { ...before, ...values });
+      if (before) remove.run(kind, id);
+      return before;
     },
+    updateIf(kind, id, check, patch) {
+      const before = get(kind, id);
+      return before && check(before) ? write(put, kind, id, { ...before, ...patch }) : null;
+    },
+    update(kind, id, patch) { return this.updateIf(kind, id, () => true, patch); },
     close: () => db.close(),
   };
 }

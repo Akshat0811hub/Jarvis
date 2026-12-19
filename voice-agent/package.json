@@ -3,7 +3,17 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": {"node": ">=22.13"},
-  "scripts": {"start": "node --env-file-if-exists=.env server.js", "test": "node --test"},
-  "dependencies": {"express": "^5.2.1", "twilio": "^5.13.0", "ws": "^8.21.0"}
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@vercel/blob": "^3.0.0",
+    "express": "^5.2.1",
+    "twilio": "^5.13.0",
+    "ws": "^8.21.0"
+  }
 }

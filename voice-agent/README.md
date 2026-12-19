@@ -14,10 +14,22 @@ npm start
 
 Open <http://127.0.0.1:4317>. Play the sample greeting using your browser’s speech engine, simulate an incoming call, or place a simulated callback to a seeded contact. Demo calls and messages stay in the local demo database. To run the provider and audio simulation tests, use `npm test`.
 
+## Deploy to Vercel
+
+Deploy this directory as a separate Express project, with Fluid compute enabled. If importing the GitHub repository in the Vercel dashboard, set **Root Directory** to `voice-agent`. The repository root contains a separate website.
+
+Connect a **private Vercel Blob** store to the project's Production environment. Add a production-only `OPERATOR_TOKEN` as a secret and use it to unlock the dashboard. The app uses the Vercel production URL by default. Set `PUBLIC_ORIGIN` explicitly if you use a different canonical domain for provider callbacks.
+
+Private Blob stores live records across function instances. Local runs still use SQLite. Vercel uses the same WebSocket routes as the standalone process. On Vercel, individual calls are limited to 270 seconds to leave room below the 300-second Function limit. The provider credentials below are still required to make or answer calls and exchange messages.
+
+On Android, open the production URL in Chrome, enter the operator token, and use Chrome's **Add to home screen** shortcut. The shortcut opens Voice Desk. To route incoming calls from your mobile number, first verify inbound calls on your Exotel number and then configure forwarding through your SIM provider.
+
+[Vercel Express deployment](https://vercel.com/docs/frameworks/backend/express) · [Vercel WebSockets](https://vercel.com/docs/functions/websockets) · [Vercel Blob](https://vercel.com/docs/vercel-blob)
+
 ## Connect a live account
 
 1. Copy `.env.example` to `.env` in `voice-agent`. Set `APP_MODE=live`, `PUBLIC_ORIGIN`, `OPENAI_API_KEY` and `OPERATOR_TOKEN`. Generate a different URL-safe token for Exotel if needed. Keep these values out of Git and webhook access logs.
-2. Deploy one Node process with a persistent private data volume and an HTTPS reverse proxy that forwards WebSocket upgrades. The public origin must match the configured origin, without a path. Keep the Android and Windows companion on their existing network.
+2. For a standalone deployment, run one Node process with a persistent private data volume and an HTTPS reverse proxy that forwards WebSocket upgrades. The public origin must match the configured origin, without a path. Keep the Android and Windows companion on their existing network.
 
    ```powershell
    node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
@@ -55,7 +67,7 @@ Enable the Gmail and Calendar APIs on a Google Cloud project. Create a web OAuth
 
 ## Data and verification
 
-- Demo and live data use separate SQLite databases under `DATA_DIR`. The live volume contains messages, call notes, opt-in records and the Google refresh token. Restrict filesystem access and use encrypted storage and backups. Volume loss removes dashboard history.
+- Local demo and live data use separate SQLite databases under `DATA_DIR`. Vercel uses its connected private Blob store for live data. Both hold messages, call notes, opt-in records and the Google refresh token. Restrict storage access and back up live records.
 - Audio is sent to the configured providers in real time. This service requests no Exotel call recording and does not store raw audio or transcripts. A call that ends before the model saves a note may have a blank summary. The sample greeting is browser speech.
 - The dashboard records outbound provider submissions. A submitted status is not proof of delivery. If a provider response times out, inspect its activity before placing another call or sending the message again.
 - WhatsApp media messages appear as placeholders. Gmail on this version imports snippets on demand. Sending email and WhatsApp messages is initiated from the dashboard.
